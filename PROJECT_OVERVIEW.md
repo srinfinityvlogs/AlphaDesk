@@ -1,0 +1,69 @@
+# PROJECT OVERVIEW — Personal Indian Equity Market Intelligence Platform
+
+> **Working Name:** AlphaDesk
+> **Status:** Phases 1–6 Built & Verified on Neon Postgres — Deployment (GitHub + Vercel) and Phase 7 Await Explicit User Approval
+> **Last Updated:** 2026-12-27 (IST) — Phase 6 Market Data Intelligence shipped (`study_v1.0`: 130.9 MB local 20Y ZSTD Parquet archive, DuckDB 2.0.1 study runner, Data Points, Multibaggers, Comebacks, thematic baskets with custom curation, `/market-data`, theme APIs, survivorship disclosures) + Upstox ₹ crore fix (60 `NSE_CASH` rows); Neon project `dry-surf-96033740`, branch `br-bitter-heart-bijlfpz1` live (**434.8 MB / 42.5%**, **24 `public` tables**, **22 sources**, **15 freshness datasets**, 433 runs, 18 `research_studies` snapshots)
+
+---
+
+## 1. Purpose & Vision
+
+Build a practical, fast, accurate, **personal-use Indian Equity Market Intelligence Platform** inspired by the structure and analytical clarity of [the8amreport.in](https://the8amreport.in/), consolidated into one daily-use workspace covering:
+
+- Overall Indian market health and benchmark indices
+- Market breadth (participation, DMAs, momentum thrusts, highs/lows, regime checklist)
+- Sector intelligence (overview, sectoral shift, Relative Rotation Graph / RRG, NSE sector/broad/thematic/strategy indices, quarterly revenue & profit analysis)
+- Stock intelligence (custom + preset screeners, swing setups, quarterly earnings)
+- Institutional fund flows (daily provisional FII/DII cash + fortnightly NSDL FPI sector flows)
+- Automated daily market reports (`08:30 IST Pre-Market`, `16:15 IST Preliminary`, `20:00 IST Final` in `Asia/Kolkata` timezone, deterministic `report_v1.0`)
+- Long-term market data studies (`study_v1.0`: 20-year archive, Daily Data Points, Multibaggers, Comebacks, thematic growth baskets with custom curation — survivorship bias disclosed)
+- Full **source transparency** and **data health monitoring**
+
+---
+
+## 2. Personal-Use Scope & Non-Goals
+
+| In Scope | Out of Scope (Non-Goals) |
+|---|---|
+| Single-user personal research workstation | Multi-user SaaS, RBAC, tenant isolation |
+| Optional simple passcode/single-user auth for cloud deployment | Subscriptions, billing, payment gateways |
+| **Strict free-tier-first (\$0/mo target)** infrastructure | Paid market-data vendor redistribution licenses |
+| Transparent sourced vs. calculated metrics | Real-time tick-by-tick algo execution or order routing |
+| Daily trading-day reliability & historical storage | Copying proprietary branding, prose, logos, or assets from `the8amreport.in` |
+| Educational/research analytics with explicit disclaimers | Presenting screens, scores, or studies as investment advice |
+
+---
+
+## 3. Core Architectural Principles
+
+1. **Data Engine First:** Build reusable ingestion, validation, corporate-action adjustment, storage, and freshness monitoring before scaling dashboards.
+2. **Free-Tier-First & Honest Limitations:** Never assume undocumented scraping works reliably from cloud IPs; never fabricate missing data or mask stale data as live.
+3. **Every Metric Has a Lineage:** Distinguish **Sourced Data** (direct from exchange/regulator/provider) from **Calculated Data** (versioned formulas stored/reproduced deterministically).
+4. **Per-Dataset Freshness:** Replace generic site-wide "Updated" timestamps with explicit per-dataset status labels (`Current`, `Latest Available`, `Delayed`, `Historical`, `Pending Update`, `Unavailable`, `Update Failed`).
+5. **Phase-Gated Execution:** `DISCOVER → PLAN → APPROVE → BUILD → TEST → COMPLETE`. Zero code before Phase 1 approval; no jumping ahead without explicit sign-off.
+6. **Respect Terms of Use:** Respect NSE, BSE, NSDL, AMFI, Yahoo Finance, and broker API terms. Personal-use feeds remain strictly private (never exposed publicly if the app is deployed).
+
+---
+
+## 4. Local Workspace Context
+
+- **Target Project Directory:** `/Users/travelandfood/Desktop/Alpha Project/` (AlphaDesk engine, web app and architecture docs; Phases 1–6 built and verified).
+- **Separate Existing Project Detected:** `/Users/travelandfood/AlphaLog/` contains an existing Google Apps Script + Telegram Bot stock watchlist tracker. It is untouched and kept separate. Phase 5's optional Telegram push uses env-configured `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (the AlphaLog bot was not reused directly).
+
+---
+
+## 5. Documentation Map
+
+| Document | Contents |
+|---|---|
+| [PROJECT_OVERVIEW.md](file:///Users/travelandfood/Desktop/Alpha%20Project/PROJECT_OVERVIEW.md) | Vision, scope, principles, workspace context |
+| [FEATURE_INVENTORY.md](file:///Users/travelandfood/Desktop/Alpha%20Project/FEATURE_INVENTORY.md) | Full `the8amreport.in` teardown + feature matrix & consolidation |
+| [ARCHITECTURE.md](file:///Users/travelandfood/Desktop/Alpha%20Project/ARCHITECTURE.md) | Recommended stack, system diagram, free-tier hosting analysis, UI/UX design |
+| [DATA_SOURCES.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATA_SOURCES.md) | Complete source mapping, access methods, costs, ToS & Akamai analysis |
+| [DATA_AVAILABILITY.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATA_AVAILABILITY.md) | A–E availability classifications + Sourced vs. Calculated metrics register |
+| [DATABASE_SCHEMA.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATABASE_SCHEMA.md) | Entities, ER diagram, tables, indexes, and storage budget math |
+| [DATA_PIPELINE.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATA_PIPELINE.md) | Pipeline contract, schedules, IST holiday gating, Data Health, report engine, Phase 6 archive & study runner |
+| [DEVELOPMENT_ROADMAP.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEVELOPMENT_ROADMAP.md) | Phase 0–7 roadmap, Phase 1 detailed scope, as-built notes per phase and Risk Assessment |
+| [DEPLOYMENT.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEPLOYMENT.md) | GitHub Actions report schedule, Vercel + Neon deployment, local Mac NSE cron, Upstox token and Telegram setup |
+| [IMPLEMENTATION_STATUS.md](file:///Users/travelandfood/Desktop/Alpha%20Project/IMPLEMENTATION_STATUS.md) | Living progress tracker across phases |
+| [CHANGELOG.md](file:///Users/travelandfood/Desktop/Alpha%20Project/CHANGELOG.md) | Chronological project changelog |

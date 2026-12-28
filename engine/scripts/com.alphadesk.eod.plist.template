@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  AlphaDesk EOD Automation Template for macOS launchd (Residential IP)
+  Runs Monday-Friday at 19:00 local time (set the Mac to Asia/Kolkata / IST).
+  StartCalendarInterval follows the Mac's system timezone, not APP_TIMEZONE.
+  `--days 7` makes every run a catch-up pass, so a missed evening (Mac asleep,
+  holiday, NSE delay) is filled on the next successful run.
+
+  Install from the project root (the folder that holds engine/ and data/):
+    mkdir -p data
+    sed "s#/ABSOLUTE/PATH/TO/Alpha Project#$(pwd)#g" \
+      engine/scripts/com.alphadesk.eod.plist.template \
+      > ~/Library/LaunchAgents/com.alphadesk.eod.plist
+    launchctl load ~/Library/LaunchAgents/com.alphadesk.eod.plist
+  Logs: data/eod_launchd.out.log and data/eod_launchd.err.log
+  Uninstall: launchctl unload ~/Library/LaunchAgents/com.alphadesk.eod.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.alphadesk.eod</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABSOLUTE/PATH/TO/Alpha Project/engine/.venv/bin/alphadesk</string>
+    <string>daily</string>
+    <string>--days</string>
+    <string>7</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/ABSOLUTE/PATH/TO/Alpha Project/engine</string>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+  </array>
+  <key>StandardOutPath</key>
+  <string>/ABSOLUTE/PATH/TO/Alpha Project/data/eod_launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/ABSOLUTE/PATH/TO/Alpha Project/data/eod_launchd.err.log</string>
+</dict>
+</plist>

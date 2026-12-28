@@ -1,0 +1,253 @@
+# AlphaDesk — Personal Indian Equity Market Intelligence
+
+AlphaDesk is a personal, single-user research terminal for the Indian equity market, built in phases with one rule: **no invented numbers**. Every dataset names its source and freshness; every calculated metric shows its formula version; unavailable data is shown as unavailable, not faked.
+
+**Phases 1–6 are built and verified** — data engine, Dashboard, Market Breadth, Sector Intelligence (Overview, Sectoral Shift, RRG, NSE Indices valuation table, Revenue & Profit), Stock Intelligence (21 preset screeners, custom screener, daily/weekly swing setups, Stock Detail with candlestick chart, Earnings), Institutional Flows (FII/DII daily cash + optional Upstox NSE-only history + NSDL FPI by sector, streaks, 23×12 heatmap, empirical backtest), Automated Reports (deterministic `report_v1.0` editions at 08:30, 16:15 and 20:00 IST with archive, reader and JSON APIs), Market Data Intelligence (`study_v1.0`: 20-year Parquet/DuckDB archive, Daily Data Points, Multibaggers, Comebacks, thematic baskets with custom curation) and the supporting Data Sources, Data Health and Methodology pages. Deployment (GitHub + Vercel) and Phase 7 await explicit approval.
+
+---
+
+## Repository layout
+
+```
+Alpha Project/
+├── engine/                      Python 3.12 data engine (SQLAlchemy 2 + psycopg 3)
+│   ├── alphadesk/
+│   │   ├── cli.py               `alphadesk` CLI
+│   │   ├── pipeline.py          ingest / backfill / recompute orchestration
+│   │   ├── collectors/          NSE bhavcopy, indices, corporate actions, master, AMFI, Yahoo Finance quarterly statements, NSE/Upstox FII-DII cash, NSDL FPI sector HTML, report feeds (Yahoo global snapshot & preliminary index quotes, RSS headlines)
+│   │   ├── calcs/               indicators (ind_v1.1), breadth (breadth_v1.0), sectors (sector_v1.0), fundamentals (fund_v1.0), flows (flow_v1.0), reports (report_v1.0 helpers)
+│   │   ├── report_core.py       report context, data collection, constants, formatters
+│   │   ├── report_builders.py   morning & post-market section builders (10 sections each)
+│   │   ├── report_engine.py     scheduling gate, immutable revisions, freshness, Telegram
+│   │   ├── research/            Phase 6 study layer (study_v1.0): 20Y Parquet archive (`archive.py`), DuckDB runner (`runner.py`), multibaggers, comebacks, data points, theme baskets
+│   │   └── calendar_seed.py     NSE trading calendar (2025–2026 + verified one-offs)
+│   ├── scripts/                 launchd automation template
+│   └── tests/                   pytest suite (96 tests)
+├── web/                         Next.js 15 App Router + React 19 + Tailwind v4 + Recharts
+├── .github/workflows/reports.yml  scheduled report editions (08:30 / 16:15 / 20:00 IST)
+├── data/parquet/                local 20Y ZSTD Parquet archive (git-ignored): 33 index histories (160,744 rows) + 2,659 active stocks (6,948,878 rows) + manifest
+├── data/raw/                    polite raw-file cache (git-ignored, incl. Yahoo history batches)
+├── data/templates/              manual upload templates (quarterly results, FPI sector CSV) + column guide
+├── DEPLOYMENT.md                GitHub Actions + Vercel + Neon deployment & scheduling guide
+├── *.md                         architecture, data sources, schema, roadmap and status docs
+├── IMPLEMENTATION_STATUS.md     current phase state and what is verified
+└── CHANGELOG.md                 dated change history
+```
+
+## Live pages (Phases 1–6)
+
+| Route | What it is |
+|---|---|
+| `/` | Dashboard: benchmark index cards with 60-session trend and valuations, 125-session breadth map, breadth regime gauge, latest-session stats, 52-week highs vs lows, sector movers, freshness strip and the **Latest editions** panel (three live report cards). |
+| `/breadth` | Market Breadth: identification & regime gauge, 20/50/200-DMA participation (1M/3M/6M/1Y range + table), sharp moves and thrusts, new highs/lows with net-highs chart, 5-stage trend structure, 10-check trade regime, cap-tier breadth, sector breadth, session heatmap, last 15 sessions log. |
+| `/sectors` | Sector Intelligence (`sector_v1.0` + `fund_v1.0`): **Overview** (22 equal-weight stock-sector strength cards vs 5 Nifty benchmarks), **Sectoral Shift** (15-session rank climbers/fallers), **RRG** (interactive open RRG approximation — 22 stock sectors, 18 Nifty sectoral indices or 15 broad indices vs 5 benchmarks, daily/weekly, tail scrubber, Play, zoom/pan, search, isolate, tooltip), **Indices** (168-row NSE index table with levels, P/E, P/B, dividend yield, 1Y/3Y/5Y returns and per-row dates), **Revenue & Profit** (`?tab=revenue` — quarter selector, sort pills, KPI tiles, 22 sector cards with coverage, medians, totals and blended rank). |
+| `/stocks?symbol=…` | Stock Detail (`ind_v1.1` + `fund_v1.0`): SVG candlestick chart with 20/50/200 DMA and volume (3M/6M/1Y/2Y/All), 8 stat tiles, technical panel (returns, gap, ranges, setups), sector context, up to 8 stored quarters with earnings verdicts, top sector peers. Landing lists the 24 most liquid stocks; unknown symbols show an honest not-found state. |
+| `/screeners` | Stock screeners (`ind_v1.1`): 21 **preset screeners** in 5 groups (union, table or sparkline cards, CSV / TradingView copy), **custom** builder with 10 AND filters, **swing setups** view with daily/weekly timeline, setup chips, sector-grouped tables and a rule table. |
+| `/earnings` | Earnings (`fund_v1.0`): quarter selector (7 stored quarters), rule-based verdict chips (Strong / Steady / Weak / Turnaround / Loss / No verdict), sort, search, upcoming expected earnings from `corporate_events`, verdict legend. |
+| `/flows` | Institutional Flows (`flow_v1.0`): **FII / DII cash** tab (segment selector when both `CASH_PROVISIONAL` and Upstox `NSE_CASH` exist — separate streak cards, latest-session Buy/Sell/Net table with calculated FII+DII same-session sum, Daily/Monthly chart with 1M/3M/6M and FII/DII/FII+DII toggles, per-segment history-accumulating callout, recent sessions) and **NSDL FPI by sector** tab (`?tab=fpi&period=YYYY-MM-DD` — 112-fortnight selector, AUC/net tiles, 23-sector diverging bars with streak badges, 6-month leaders/turnarounds/runs, 23×12 heatmap, 4-row empirical backtest, Net/AUC detail table). The two datasets are kept separate and never added together. |
+| `/reports` | Automated Reports archive (`report_v1.0`): masthead with edition times (08:30 · 16:15 · 20:00 IST), latest-edition hero with cover metrics and missing-input chips, recent edition cards, chronological archive rows, edition filter chips (`?type=MORNING\|PRELIM\|FINAL`), “How reports work” notes and an empty state. |
+| `/reports/[id]` | Report reader (`report_v1.0`): sticky toolbar with back link, slot/status badges, White/Black reader theme, A−/A+ font scale (persisted) and Print; mobile `<details>` + desktop aside table of contents, Missing inputs panel, typed blocks (paragraphs, bullets, tables, KPI tiles, callouts, sparkline), revisions list, colophon with content hash, newer/older navigation. Print CSS switches to light tokens and hides site chrome. |
+| `/market-data` | Market Data Intelligence (`study_v1.0`): four tabs — **Data Points** (`?tab=points&date=YYYY-MM-DD` — 10 session chips, 7 rule-generated chart cards: Nifty 50 drawdown map, YTD leaders/laggards, monthly seasonality, Nifty 500 vs 200-DMA, smallcap vs largecap relative strength, calendar-year returns, sectoral YTD), **Multibaggers** (`?tab=multibaggers` — 1,569 non-overlapping 5-year 5× episodes, 93 at 10×, 9-row trait table vs 217,304-window baseline, start-year wave, sector mix, 5×/10×+ filter, sortable episode table), **Comebacks** (`?tab=comebacks` — 524 recoveries from 600 ≥90% fallers, six case cards with marker charts, 120-row table), **Themes** (`?tab=themes&theme=slug` — 6 equal-weight preset baskets with YTD/1Y/3Y/5Y price returns and holdings, plus custom theme creation/validation/replace/remove; custom baskets show Pending Update until the Mac runs `run-studies`). Survivorship-bias callouts on every study. |
+| `/data-sources` | Every registered source (22) with access method, classification (A–E) and terms, plus per-dataset freshness. |
+| `/data-health` | Freshness matrix (15 datasets), ingestion runs, exceptions, unverified price anomalies, FII/DII cash & NSDL FPI coverage panel, **Report editions & missing inputs** panel (latest edition, archive counts, pending/unavailable/required-for-final chips, missing list), **Market Data archive & studies** panel (archive rows/bytes, DuckDB 2.0.1, snapshot counts, theme count, `research_studies` freshness), and database size against the free 1 GB Postgres ceiling. |
+| `/methodology` | Formulas, universe rules, index sources, corporate-action handling, freshness labels, `flow_v1.0` rules, `report_v1.0` rules, `study_v1.0` rules (rolling 5Y windows, episode non-overlap, Stage 2 reclaim, Data Point determinism, equal-weight themes, survivorship) and limitations, warm-up and limitations. |
+
+All navigation entries are live; there are no dead links or planned-only routes.
+
+APIs: `/api/dashboard`, `/api/breadth`, `/api/sectors`, `/api/sectors/rrg?mode=sector_indices|broad_indices|stock_sectors&benchmark=…&timeframe=daily|weekly&days=…`, `/api/sectors/revenue?q=`, `/api/stocks?symbol=`, `/api/screeners?view=presets|custom&…` (swing: `/api/screeners?scan=swing&timeframe=daily|weekly&setup=…`), `/api/earnings?q=&sort=&verdict=`, `/api/flows?period=YYYY-MM-DD`, `/api/reports?type=&limit=&id=`, `/api/reports/<id>`, `POST /api/research/themes`, `DELETE /api/research/themes/<slug>`, `/api/health`, `/api/market-status`, `/api/search`.
+
+## Prerequisites
+
+- macOS or Linux, Python 3.11–3.13 (3.12 used here), Node 20+, npm
+- PostgreSQL 17 (local) or a free Neon Postgres database (1 GB) — the current setup uses **Neon Postgres 18** (project `alphadesk`), with the local PostgreSQL 17 copy kept as a backup
+- Internet access from a residential IP for NSE endpoints (NSE's CDN blocks most cloud IPs)
+
+## Run it
+
+### 1. Configure
+
+```bash
+cp .env.example .env
+cp .env.example web/.env.local
+```
+
+Edit both files and set `DATABASE_URL`.
+
+- **Neon Postgres (free 1 GB) — current setup.** `.env` and `web/.env.local` already point at the `alphadesk` Neon project (org `org-silent-silence-69355449`), branch `br-bitter-heart-bijlfpz1` (`production`), region `aws-ap-southeast-1`, PostgreSQL 18.7 (`neondb` database, direct non-pooled host). The URL includes `sslmode=require&channel_binding=require`; the engine maps `postgresql://` to the psycopg 3 driver automatically and the web app reads it as-is. The connection string lives only in those two owner-only files (never commit them).
+
+  To move to a fresh Neon branch/project, dump local and restore:
+
+  ```bash
+  export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"
+  pg_dump -d alphadesk --no-owner --no-privileges | gzip -c > data/alphadesk_local.sql.gz
+  gzip -dc data/alphadesk_local.sql.gz | psql "$NEON_DIRECT_URL" -v ON_ERROR_STOP=1 --single-transaction
+  ```
+
+  Then put `$NEON_DIRECT_URL` in `.env` and `web/.env.local` (use the host without `-pooler` for the engine/bulk restore; the pooled host is optional for serverless web hosting) and restart the web server.
+
+- **Local Postgres 17 (backup copy, still populated)**
+
+  ```bash
+  brew services start postgresql@17      # macOS Homebrew
+  createdb alphadesk
+  # DATABASE_URL=postgresql://<your-mac-user>@localhost:5432/alphadesk
+  ```
+
+  The local database holds the 337 MB pre-migration snapshot from 24 Dec 2026. New data written while `.env` points at Neon lands only on Neon; switch both env files back to the local URL if you want to work offline. Local Postgres stays free of the Neon `neon_auth` schema (9 tables) that came with the project; AlphaDesk's 24 tables live in `public` and were not affected by it (the local snapshot predates Phase 2, which was computed on Neon).
+
+Never commit `.env` or `web/.env.local`.
+
+`.env.example` documents every variable: `APP_NAME`, `APP_TIMEZONE`, `DATABASE_URL`, optional `UPSTOX_ANALYTICS_TOKEN`, optional `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`, `APP_BASE_URL`, `DATA_DIR`, `INITIAL_BACKFILL_MONTHS`. Hosted deployment (GitHub Actions + Vercel + Neon), cron schedules and troubleshooting are in [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+### 2. Data engine
+
+```bash
+cd engine
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"
+
+.venv/bin/alphadesk init-db                 # create tables, seed sources + NSE calendar
+.venv/bin/alphadesk seed-master             # EQUITY_L.csv + Nifty index constituents
+.venv/bin/alphadesk backfill --months 18    # ~18 months of EOD data, corporate actions, index history, recompute
+.venv/bin/alphadesk backfill-indices --years 6  # 6Y official Nifty Indices OHLC for 33 core indices
+.venv/bin/alphadesk recompute-sectors       # sector composites, ranks & RRG (sector_v1.0)
+.venv/bin/alphadesk import-results-yahoo --limit 600 --min-at20 5   # partial quarterly results from Yahoo Finance (personal-use fallback)
+.venv/bin/alphadesk recompute-fundamentals  # YoY, OPM, verdicts, post-result moves & sector revenue/profit aggregates (fund_v1.0)
+.venv/bin/alphadesk sync-flows               # NSE FII/DII latest session + new NSDL FPI fortnights + flow_v1.0 derivatives (run daily)
+.venv/bin/alphadesk backfill-fpi-sectors     # one-time NSDL FPI sector history since 30 Apr 2022 (then run recompute-flows)
+.venv/bin/alphadesk generate-report --type morning   # 08:30 IST pre-market edition (morning | prelim | final; --date YYYY-MM-DD optional)
+.venv/bin/alphadesk backfill-history         # Phase 6 one-time 20Y archive → data/parquet/ (ZSTD Parquet; local only)
+.venv/bin/alphadesk run-studies              # Phase 6 DuckDB 2.0.1 studies → research_studies snapshots
+.venv/bin/alphadesk health                  # row counts and dataset freshness
+```
+
+`backfill` is polite (throttled requests, raw files cached under `data/raw/`) and takes a while — roughly 370 trading sessions plus index history. It is safe to re-run: every write is an idempotent upsert and already-present sessions are skipped. `recompute-sectors` takes about a minute on Neon and is also run automatically by `recompute` and `daily`.
+
+**Quarterly fundamentals.** There is no free official bulk source for Indian quarterly results. Use either:
+
+- **Manual CSV / Excel upload** — start from `data/templates/financial_results_template.csv` (see `data/templates/README.md` for columns; amounts in ₹ crore; `filed_at` as an ISO timestamp unlocks the post-result move): `.venv/bin/alphadesk import-results path/to/results.xlsx`. A manual upload replaces the Yahoo row for the same `(stock, period_end, basis)`.
+- **Yahoo Finance fallback** — `alphadesk import-results-yahoo --limit 600 --min-at20 5 --pause 0.25` fetches quarterly statements for the most liquid tickers from `yfinance` (personal use, partial coverage, no `filed_at`). It is polite and idempotent (`--skip-existing` to resume).
+
+**Institutional flows (Phase 4).** Two feeds in separate tables that are never added together:
+
+- **FII / DII daily cash (NSE, provisional)** — `alphadesk sync-fii-dii` (or `sync-flows`) fetches the latest session from NSE's `fiidiiTradeReact` JSON with a cookie bootstrap (residential IP, raw cache under `data/raw/nse/fii_dii/`) and stores it as segment `CASH_PROVISIONAL`. The free NSE endpoint serves the **latest session only**, so history accumulates one session per sync (the live DB holds 2 rows = 1 session, 24 Dec 2026). `UPSTOX_ANALYTICS_TOKEN` is configured in the local `.env`; on every sync the latest ~30 trading days of **NSE-only** cash are fetched from the Upstox Market Information API and stored as the separate segment `NSE_CASH` (live: 60 rows = 30 sessions × FII/DII, 2026-11-12 → 2026-12-24, amounts already in ₹ crore; never merged with the combined provisional series). `institutional_flows_daily` therefore holds 62 rows in total.
+- **NSDL FPI by sector (fortnightly)** — `alphadesk backfill-fpi-sectors` downloads the official NSDL fortnightly HTML pages (23-sector taxonomy from 30 Apr 2022; legacy pre-2022 pages are rejected) into `data/raw/nsdl/fpi_sector_flows/`; the live DB holds 112 fortnights (2,800 rows, 2022-04-30 → 2026-12-15). `alphadesk recompute-flows` rebuilds the `flow_v1.0` derivatives (equity streaks, trailing 6M cumulative, 4-row empirical backtest). If NSDL changes its pages, `alphadesk import-fpi-sectors <file>` accepts a tidy CSV/XLSX (`period_end`, `sector_name`, `net_equity_cr`, …; start from `data/templates/fpi_sector_template.csv`, columns explained in `data/templates/README.md`) or a saved NSDL HTML page.
+
+`sync-flows` is not part of `daily` or `recompute`; run it separately (evening, after NSE publishes).
+
+**Automated reports (Phase 5, `report_v1.0`).** Deterministic editions from stored data plus optional Yahoo/RSS snapshots — no LLM narrative:
+
+```bash
+.venv/bin/alphadesk generate-report --type morning    # 08:30 IST pre-market (reference = prior trading session)
+.venv/bin/alphadesk generate-report --type prelim     # 16:15 IST preliminary (Yahoo prelim quotes if NSE EOD absent)
+.venv/bin/alphadesk generate-report --type final      # 20:00 IST final (Final Verified only when EOD + flows are stored)
+```
+
+- Flags: `--date YYYY-MM-DD` (default today IST), `--no-global` (skip Yahoo global snapshot), `--no-rss` (skip RSS headlines), `--no-prelim` (skip Yahoo preliminary index quotes), `--no-telegram`.
+- Weekends and NSE holidays return `SKIPPED_HOLIDAY` with no row written. Regenerating the same edition with identical content returns `NO_CHANGE`; changed content inserts `revision + 1` and marks older rows superseded.
+- Missing inputs are never estimated: they are listed in `missing_inputs_json` and render as `Unavailable` or `Pending Update`. A live edition's status is `FINAL_PARTIAL` (“Final Edition — Inputs Pending”) when any final-required input is missing.
+- Optional Telegram push (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) is sent only when a **new revision** is created.
+
+On GitHub, `.github/workflows/reports.yml` runs these three editions on UTC crons (08:30 IST → `0 3 * * 1-5`, 16:15 IST → `45 10 * * 1-5`, 20:00 IST → `30 14 * * 1-5`) with manual `workflow_dispatch` (`report_type` = auto/morning/prelim/final, `report_date`, `send_telegram`). GitHub Actions datacenter IPs are blocked by NSE's Akamai edge, so NSE EOD ingestion (`daily`) and `sync-flows` must still run on your Mac (`~19:30` and `~19:45` IST) — the reports read Neon and will honestly show `Pending Update` / `Final Edition — Inputs Pending` if that hasn't happened. Full setup (GitHub repo, secrets, Vercel root `web`, local cron) is in [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+**Market Data Intelligence (Phase 6, `study_v1.0`, local-Mac only).** The 20-year ZSTD Parquet archive lives under git-ignored `data/parquet/` (130.9 MB: official Nifty Indices OHLC for 33 core indices, 160,744 rows, 2006-12-27 → 2026-12-24, plus Yahoo Finance daily history for the 2,659 currently active NSE mainboard stocks, 6,948,878 rows) with `research_manifest.json` (bytes + sha256). Raw Yahoo batches are cached under `data/raw/yahoo_history/`.
+
+```bash
+.venv/bin/alphadesk backfill-history                        # one-time 20Y archive (indices + equities; cached, resumable)
+.venv/bin/alphadesk run-studies                              # all four studies → research_studies snapshots
+.venv/bin/alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points   # themes only (after editing a custom theme)
+```
+
+- `backfill-history` flags: `--years 20`, `--end YYYY-MM-DD`, `--limit N`, `--batch-size N` (60), `--refresh`, `--skip-indices`, `--skip-equities`.
+- `run-studies` opens DuckDB 2.0.1 views over the Parquet archive (`equities`, `indices`), computes **Multibaggers** (rolling 5-year 5×/10× episodes, non-overlapping per stock; live 1,569 episodes from 93 10×, 1,219 unique stocks, base rate 14.41% over 217,304 monthly windows; top 250 rows stored), **Comebacks** (running-peak fall ≥ 90% then ≥ 5× rise with a Stage 2 reclaim: close > 50-DMA, close > 200-DMA, 200-DMA above its level 20 sessions earlier; live 524 of 600 deep fallers = 87.3%, 244 reclaimed the old peak; 120 rows + 6 case cards stored), **Data Points** (7 deterministic chart cards per session, latest 10 sessions stored) and **Themes** (equal-weight YTD/1Y/3Y/5Y price returns for the 6 preset baskets in `theme_baskets` + any custom baskets).
+- Snapshots are stored compactly in `research_studies` (`study_key` = `multibaggers`, `comebacks`, `data_points:<YYYY-MM-DD>`, `theme:<slug>`) with `summary_json`, `rows_json`, `caveats_text`, `content_hash`, `methodology_version`. Stale Data Point sessions and removed-theme snapshots are deleted on the next run; a failed run marks freshness `Update Failed` without erasing existing snapshots.
+- **Custom themes:** save from `/market-data?tab=themes` (`POST /api/research/themes`, 2–30 valid active NSE symbols, name 3–60 characters; replacing reuses the name's slug). They store a `theme_baskets` row and show **Pending Update** until `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` runs on the Mac. Deleting a custom theme removes its snapshot.
+- **Survivorship bias is structural:** the equity archive contains only today's 2,659 active mainboard stocks (delisted, merged and renamed symbols are absent). Every study page carries a callout, `research_studies` freshness carries `warning_count = 1`, and the caveat is stored in each snapshot. Studies are descriptive, not investable advice.
+- The archive and runner are **not** in GitHub Actions (the Parquet archive is local-only; Neon/Vercel read only the persisted snapshots). Re-run `backfill-history` then `run-studies` when you want newer sessions in the archive.
+
+### 3. Web app
+
+```bash
+cd web
+npm install
+npm run build
+npm run start -- -p 3100
+```
+
+Open <http://localhost:3100>. For development use `npm run dev` instead of `build` + `start`. For a hosted URL, import the repo on Vercel with root directory `web` and `DATABASE_URL` set (see [`DEPLOYMENT.md`](DEPLOYMENT.md) §2.4).
+
+### 4. Daily refresh
+
+Manual:
+
+```bash
+cd engine && .venv/bin/alphadesk daily --days 7
+cd engine && .venv/bin/alphadesk sync-flows      # FII/DII latest session + new NSDL FPI fortnights + flow_v1.0
+```
+
+`daily` walks back seven calendar days, skips holidays and already-present sessions, fetches the NSE index snapshot for recent days and recomputes indicators, breadth, sector intelligence and fundamentals once anything new was ingested. Running it in the morning before ~18:00 IST is safe: today's session is deferred until after the NSE publish window. `sync-flows` is separate: it picks up the latest NSE FII/DII cash session, any newly published NSDL fortnight, and recomputes the `flow_v1.0` derivatives. Neither command is scheduled by the current `launchd` template for flows — see the cron lines in [`DEPLOYMENT.md`](DEPLOYMENT.md) §3 (`19:30` `daily`, `19:45` `sync-flows`). Report editions are scheduled by GitHub Actions (`.github/workflows/reports.yml`); locally you can also run `generate-report` manually or add the optional 19:50 `final` catch-up.
+
+Automatic (macOS `launchd`), from the project root:
+
+```bash
+mkdir -p data
+sed "s#/ABSOLUTE/PATH/TO/Alpha Project#$(pwd)#g" \
+  engine/scripts/com.alphadesk.eod.plist.template \
+  > ~/Library/LaunchAgents/com.alphadesk.eod.plist
+launchctl load ~/Library/LaunchAgents/com.alphadesk.eod.plist
+```
+
+The job runs Monday–Friday at **19:00 local time**, so the Mac's timezone should be Asia/Kolkata. `StartCalendarInterval` follows system time, not `APP_TIMEZONE`. Logs go to `data/eod_launchd.out.log` and `data/eod_launchd.err.log`. A missed evening is caught up automatically the next time the job runs because `daily --days 7` re-checks the past week.
+
+### 5. Maintenance commands
+
+```bash
+.venv/bin/alphadesk recompute                                   # rebuild indicators, breadth, sector intelligence & fundamentals from stored data
+.venv/bin/alphadesk recompute-sectors --no-init                 # sector metrics, ranks & RRG only
+.venv/bin/alphadesk import-results path/to/results.csv|xlsx     # manual quarterly results upload (₹ cr, optional filed_at)
+.venv/bin/alphadesk import-results-yahoo --limit 600 --min-at20 5 --skip-existing   # resume Yahoo fallback
+.venv/bin/alphadesk recompute-fundamentals                      # fundamentals derivatives & sector revenue/profit only
+.venv/bin/alphadesk sync-flows                                  # NSE FII/DII latest session + new NSDL FPI fortnights + flow_v1.0
+.venv/bin/alphadesk sync-fii-dii --no-upstox                   # NSE FII/DII cash only (latest session)
+.venv/bin/alphadesk backfill-fpi-sectors                        # NSDL FPI sector history since 30 Apr 2022 (then recompute-flows)
+.venv/bin/alphadesk import-fpi-sectors path/to/fpi.csv|xlsx|html  # manual fallback for one or more NSDL fortnights
+.venv/bin/alphadesk recompute-flows                             # flow_v1.0 streaks, trailing 6M cumulative & backtest only
+.venv/bin/alphadesk generate-report --type morning|prelim|final # generate/refresh an edition (no-op when content unchanged)
+.venv/bin/alphadesk generate-report --type final --no-global --no-rss --no-telegram   # offline/local run without external feeds or push
+.venv/bin/alphadesk backfill-indices --years 6                  # refresh 6Y Nifty Indices OHLC history (33 core indices)
+.venv/bin/alphadesk backfill-history --years 20                 # refresh local 20Y Parquet archive (indices + Yahoo equities; cached, resumable)
+.venv/bin/alphadesk run-studies                                 # recompute all study_v1.0 snapshots (Multibaggers, Comebacks, Data Points, Themes)
+.venv/bin/alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points   # themes only (after saving/removing custom themes)
+.venv/bin/alphadesk import-amfi path/to/amfi-mcap.xlsx --as-of 2026-06-30   # replace proxy cap tiers with official AMFI categories
+.venv/bin/alphadesk health
+```
+
+## Verification
+
+```bash
+cd engine && .venv/bin/python -m pytest -q        # 96 tests
+cd web && npm run lint && npm run build           # TypeScript check + production build
+```
+
+## Data notes & known limitations
+
+- **Sourced vs calculated.** Index closes, valuation ratios, stock prices, NSE FII/DII provisional cash, NSDL FPI sector net flows and AUC are sourced from NSE / Nifty Indices / NSDL; breadth, moving-average participation, regime checks and indicators are calculated by AlphaDesk and labelled `breadth_v1.0` / `ind_v1.1`; sector composites, ranks, shift and RRG are calculated and labelled `sector_v1.0` (an open approximation, not proprietary RRG®); quarterly-result derivatives, earnings verdicts and sector revenue/profit aggregates are calculated and labelled `fund_v1.0`; streaks, trailing 6M cumulative, turnarounds, the 23×12 heatmap and the FPI sector backtest are calculated and labelled `flow_v1.0`. Report editions (`report_v1.0`) are deterministic assemblies of these stored datasets plus clearly labelled external snapshots (Yahoo global closes/preliminary quotes, RSS titles/links) — every input is marked Sourced/Calculated and no LLM is used. Market Data studies (`study_v1.0`) are calculated from the local 20-year archive (official Nifty Indices OHLC + Yahoo Finance split-adjusted closes): Multibaggers, Comebacks, Data Points (rule-generated chart cards, no narration), and equal-weight thematic basket price returns — descriptive history, never advice.
+- **Institutional flows are two separate datasets and are never added together.** NSE's daily FII/DII cash figure is exchange-reported, provisional, combined NSE+BSE+MSEI cash turnover; NSDL's fortnightly FPI table is custodian-settled net investment (equity, debt, hybrid) and AUC by 23 sectors, published with a lag. The free NSE `fiidiiTradeReact` endpoint serves the **latest session only**, so the live DB holds 1 combined `CASH_PROVISIONAL` session (2 rows, 24 Dec 2026: FII net −₹1,855.15 Cr, DII net +₹2,211.20 Cr); the combined series chart shows a “history is still accumulating” callout until 15 sessions exist. The optional Upstox Analytics token **is configured** in the local `.env`, adding the latest ~30 trading days of NSE-only cash as a separate `NSE_CASH` segment (live: 60 rows, 2026-11-12 → 2026-12-24); `/flows` offers a segment selector and never blends the two segments. NSDL FPI history covers **112 fortnights (2,800 rows, 2022-04-30 → 2026-12-15)** under the 23-sector taxonomy that starts 30 Apr 2022 (pre-2022 pages are rejected); latest fortnight (01–15 Dec 2026) Grand Total net equity +₹22,001 Cr, AUC ₹81.68 lakh Cr. The empirical backtest maps **12 of 23 sectors** to official Nifty sectoral indices (the other 11 are excluded, not proxied), uses a ±₹1,000 Cr threshold and an equal-weight benchmark of the mapped sectors, and compares the same fortnight (contemporaneous, not tradeable) with the next stored fortnight — live hit rates 65.0% / 51.3% / 63.0% / 52.3%. It is a transparent correlation check, not causation, a strategy or advice. Flows are refreshed with `alphadesk sync-flows` (not yet scheduled in launchd, not part of `daily`).
+- **Market Data studies are local-Mac only and survivorship-biased.** The 20Y archive (`data/parquet/`, 130.9 MB, git-ignored) is built by `alphadesk backfill-history` and read by `alphadesk run-studies` through DuckDB 2.0.1; neither command is in GitHub Actions. The equity archive is **only the current 2,659 active NSE mainboard stocks** from Yahoo Finance (split/bonus-adjusted `Close`, dividends excluded; median 2,373 sessions per symbol; 1,933 symbols have ≥3 years) — delisted, merged and renamed symbols are absent, so every study is survivorship-biased (Comebacks most of all). Indices use official Nifty Indices price OHLC for 33 core indices. Only compact snapshots are persisted to Neon: `research_studies` holds 18 rows (1 Multibaggers snapshot with 250 stored rows of 1,569 episodes; 1 Comebacks snapshot with 120 stored rows of 524 + 6 case cards; 10 Data Point sessions × 7 cards; 6 theme snapshots). Custom themes persist to `theme_baskets` immediately but show **Pending Update** until `alphadesk run-studies` (or the themes-only flags) runs on the Mac.
+- **Automated reports are deterministic snapshots, not live feeds or AI commentary.** `report_v1.0` produces three weekday editions in IST: `08:30 IST Pre-Market` (`MORNING`), `16:15 IST Preliminary` (`PRELIM`) and `20:00 IST Final` (`FINAL`), gated by `market_calendar` (weekends/holidays → `SKIPPED_HOLIDAY`, no row). Each row in `reports` is immutable: identical regeneration is a no-op (`NO_CHANGE`); changed content inserts `revision + 1` and supersedes the older row (`is_latest = false`). Live rows: id 5 `MORNING` 2026-12-28 r1 (reference session 2026-12-24, 10 sections, 2,342 words, 5 unavailable inputs), id 3 `FINAL` 2026-12-24 r3 (`FINAL_VERIFIED`, 10 sections, 3,010 words, 2 unavailable by-design inputs), id 4 `PRELIM` 2026-12-24 r1 (`PRELIMINARY`, 10 sections, 3,018 words, 2 unavailable by-design inputs); revisions 1 and 2 of the 24 Dec final are kept but superseded. Morning by-design unavailable inputs: GIFT Nifty, Nifty 50 intraday chart, confirmed results filed today, corporate announcements/deals/orders & promoter buys, dividends/buybacks/IPOs/board meetings. Prelim/final by-design unavailable inputs: structured corporate deals data, dividends/buybacks/IPOs/board meetings. If session EOD (index/breadth) or FII/DII cash is not in Neon yet, they are marked `Pending Update` and the final stays `FINAL_PARTIAL` (“Final Edition — Inputs Pending”); a final with all required inputs is `FINAL_VERIFIED`. The 16:15 prelim uses Yahoo preliminary quotes for four indices (marked preliminary) only while official EOD is absent. A failed Yahoo global fetch reuses the latest stored snapshot for up to 4 days (clearly marked) or marks the inputs unavailable; RSS failures mark headline sections unavailable. RSS is title + link + publisher + timestamp only (up to 8 items per feed; 9 feeds: RBI, SEBI, Business Standard markets/companies/economy, Mint markets/companies/economy, CNBC). Reports are EOD-only and non-AI; “Our read” lines are deterministic calculated callouts, not commentary from an LLM. Scheduling: `.github/workflows/reports.yml` UTC crons `0 3`, `45 10`, `30 14` (Mon–Fri) + `workflow_dispatch`; because NSE blocks cloud IPs, `daily` (~19:30 IST) and `sync-flows` (~19:45 IST) must run on the Mac for a verified final. Live GHA/Vercel runs await the user's GitHub/Vercel setup (`DEPLOYMENT.md`); optional Telegram push sends only when a new revision is created.
+- **Quarterly fundamentals are partial and third-party.** All 3,187 stored `financial_results` rows (597 stocks, 7 quarters Q4 FY25 → Q2 FY27, all CONSOLIDATED) come from the Yahoo Finance fallback. Latest quarter Q2 FY27 covers 586 of 2,659 active mainboard stocks (22.04%; 59.5% of the 985-stock AT20 ≥ ₹5 cr liquid universe). Yahoo gives no filing timestamp, so `filed_at` is NULL everywhere and post-result moves show “—”; banks/NBFCs often lack revenue or operating profit (shown as “—”); older quarters lack prior-year comparatives, so sector blended ranks exist only for Q2 FY27 (19 of 22 sectors) and Q1 FY27 (19), and Q4 FY26 (2). Manual CSV/Excel uploads with `filed_at` replace Yahoo rows and unlock post-result moves.
+- **Loaded-history high ≠ lifetime ATH.** `pct_from_ath` and “loaded-history high” labels use the expanding high since 23 Jun 2025 (price history start); presets that reference highs say which basis they use.
+- **Swing setups & screeners.** Daily setups are gated by `close > 50 DMA > 200 DMA`; weekly setups use Friday-anchored bars including the current partial week, gated by `close > 30W SMA` and `10W SMA > 30W SMA`, plus a weekly inside bar. The swing scanner scans the AT20 ≥ ₹5 cr universe (985 stocks) — latest session 176 daily / 355 weekly flags. Presets default to the AT20 ≥ ₹1 cr universe (1,478 of 2,647 priced active stocks); custom filters are AND-only; size tiers use the NSE index proxy for 497 stocks; sector labels exist for 747 stocks. “Cup with handle” is a price-only proxy. There is no watchlist star yet (Phase 7).
+- **Index history vs valuations.** Historical OHLC for 33 core indices comes from the Nifty Indices API (OHLC only; bulk history rows 2020-12-24 → 2026-12-18, 48,964 rows), while the NSE `ind_close_all` snapshot adds recent daily closes plus P/E, P/B and dividend yield (653 snapshot rows, 4 sessions stored: 2026-12-21 → 2026-12-24; `index_daily` 49,617 rows total). The Indices table shows both the level date and the valuation date per row.
+- **Sector composites & coverage.** 22 equal-weight stock-sector composites are built from 747 mapped active mainboard stocks (28.1% of the 2,659 active universe; the rest carry no NSE industry sector code and are excluded). Sectors with fewer than 5 members are flagged THIN (currently DIVERSIFIED, FOREST_MATERIALS, UTILITIES). Composites are price-only; revenue and profit come from quarterly fundamentals (Phase 3). Unverified `ANOMALY_REVIEW` stock-days are excluded, never silently adjusted.
+- **RRG approximation.** Stock sectors (22), Nifty sectoral indices (18) and broad-market indices (15; India VIX excluded) are rotated against 5 benchmarks. Daily uses a 50-session SMA + 15-session EMA; weekly uses a 10-week SMA + 3-week EMA on the last trading day of each W-FRI week. Index closes are filtered to the stock trading calendar before RRG so dates line up. `NIFTY_LARGEMIDCAP_250` is snapshot-only and stays listed as "No trail yet".
+- **Indices valuation table.** 168 indices (India VIX excluded); 147 have at least one valuation field, 146 have P/E; 32 have long enough history for 1Y/3Y/5Y price returns (3Y/5Y annualised). No 7-year P/E percentile band is shown because only 4 valuation sessions are stored.
+- **Universe.** Equal-weight breadth covers active NSE mainboard scrips in the EQ / BE / BZ series, excluding ETFs and REITs.
+- **Warm-up.** With an 18-month initial stock backfill, 50/200-DMA participation, 52-week highs/lows and regime checks fill in as sufficient trailing history accumulates. RRG daily coordinates are valid from 2025-09-22 and weekly from 2025-09-12. Stock EOD starts Jun 2025, so the weekly 30-week gate and the loaded-history weekly high (26 weeks) only become valid in 2026, and chart ranges show stored sessions only (no 3Y/5Y returns on stock detail). The pages state which sessions are warm-up sessions instead of showing zeros.
+- **Corporate actions.** Verified NSE splits and bonuses drive adjusted closes. A one-day move of ±35% without a verified action is not silently adjusted; it is flagged `ANOMALY_REVIEW` and listed on Data Health for manual review (demergers, schemes of arrangement, rights entitlements, etc.).
+- **Cap tiers** use Nifty 100 / Midcap 150 / Smallcap 250 membership as a proxy (labelled "proxy") until an official AMFI half-yearly market-cap file is imported.
+- **Calendar.** NSE trading holidays for 2025–2026 are seeded, plus verified one-off circular events: 15 Jan 2026 (Maharashtra municipal election holiday) and 1 Feb 2026 (Union Budget special Sunday session). A weekday bhavcopy `404` is recorded as `MISSING_SOURCE`, never as a holiday.
+- **Postgres target.** The live database is **Neon Postgres 18.7** — project `dry-surf-96033740` (`alphadesk`), organization `org-silent-silence-69355449` (SR, free plan), branch `br-bitter-heart-bijlfpz1` (`production`, primary/default), region `aws-ap-southeast-1` (Singapore), database `neondb`. It holds **24 `public` tables** after Phase 6 (`daily_prices` 874,013; `stock_indicators_daily` 327,925; `sector_metrics_daily` 50,050; `index_rrg_daily` 72,830; `index_daily` 49,617; `financial_results` 3,187; `corporate_events` 240; `sector_fundamentals_quarterly` 154; `institutional_flows_daily` 62 — 2 combined provisional + 60 Upstox NSE-only; `fpi_sector_flows` 2,800; `fpi_sector_backtest` 4; `reports` 5 rows — 3 live editions; `research_studies` 18; `theme_baskets` 6; `stocks` 3,159; `indices` 169; `ingestion_runs` 433; 22 sources; 15 freshness keys) and uses **434.8 MB** of the 1 GB free limit (42.5%). The local PostgreSQL 17 database is kept untouched as a pre-migration backup snapshot. Neon's free compute scales to zero when idle, so the first request after a pause may take about a second.
+- **Upstox** `UPSTOX_ANALYTICS_TOKEN` is configured in the local `.env` (not committed; not in GitHub/Vercel). `sync-fii-dii` / `sync-flows` stores the latest ~30 trading days of NSE-only FII/DII cash activity under the separate segment `NSE_CASH` (never merged with NSE's combined `CASH_PROVISIONAL` series). Upstox amounts arrive directly in ₹ crore (the collector stores them as received). `sync-flows --no-upstox` skips the Upstox step.
+
+See `DATA_SOURCES.md`, `DATA_AVAILABILITY.md`, `ARCHITECTURE.md`, `DATABASE_SCHEMA.md`, `DATA_PIPELINE.md`, `DEVELOPMENT_ROADMAP.md`, `IMPLEMENTATION_STATUS.md` and `CHANGELOG.md` for full detail.

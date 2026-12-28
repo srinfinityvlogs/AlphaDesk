@@ -1,0 +1,171 @@
+"use client";
+
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Building2, Landmark, ShieldAlert } from "lucide-react";
+import type { FlowsPayload } from "@/lib/flows-server";
+import { cn } from "@/lib/format";
+import { CashFlowsPanel } from "./CashFlowsPanel";
+import { FpiSectorsPanel } from "./FpiSectorsPanel";
+
+export type FlowsTabKey = "cash" | "fpi";
+
+const TABS_ORDER: FlowsTabKey[] = ["cash", "fpi"];
+
+export function FlowsView({
+  payload,
+  initialTab = "cash",
+}: {
+  payload: FlowsPayload;
+  initialTab?: FlowsTabKey;
+}) {
+  const [tab, setTab] = useState<FlowsTabKey>(initialTab);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+
+  const revealTab = (key: FlowsTabKey) => {
+    const list = tabListRef.current;
+    const idx = TABS_ORDER.indexOf(key);
+    const btn = idx >= 0 ? tabRefs.current[idx] : null;
+    if (!list || !btn) return;
+    const listRect = list.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const left = btnRect.left - listRect.left + list.scrollLeft;
+    const right = left + btnRect.width;
+    if (left < list.scrollLeft) list.scrollLeft = Math.max(0, left - 12);
+    else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth + 12;
+  };
+
+  useEffect(() => {
+    revealTab(initialTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selectTab = (key: FlowsTabKey) => {
+    setTab(key);
+    revealTab(key);
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (key === "cash") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", key);
+    // Period only applies to the NSDL FPI tab; drop it when switching away.
+    if (key !== "fpi") url.searchParams.delete("period");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  };
+
+  const onTabKeyDown = (ev: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft" && ev.key !== "Home" && ev.key !== "End") {
+      return;
+    }
+    ev.preventDefault();
+    const last = TABS_ORDER.length - 1;
+    let next = idx;
+    if (ev.key === "ArrowRight") next = idx === last ? 0 : idx + 1;
+    if (ev.key === "ArrowLeft") next = idx === 0 ? last : idx - 1;
+    if (ev.key === "Home") next = 0;
+    if (ev.key === "End") next = last;
+    const key = TABS_ORDER[next];
+    selectTab(key);
+    tabRefs.current[next]?.focus();
+  };
+
+  const cashDays = payload.cash.segments.find((s) => s.key === payload.cash.primary)?.days.length ?? 0;
+  const fpiPeriods = payload.fpi.periods.length;
+
+  const tabs: Array<{
+    key: FlowsTabKey;
+    label: string;
+    hint: string;
+    icon: typeof Landmark;
+    count?: string;
+  }> = [
+    {
+      key: "cash",
+      label: "FII / DII cash",
+      hint: "Daily FII/FPI and DII cash-market buy, sell and net from NSE — latest session plus history you have synced",
+      icon: Landmark,
+      count: cashDays > 0 ? `${cashDays} session${cashDays === 1 ? "" : "s"}` : undefined,
+    },
+    {
+      key: "fpi",
+      label: "NSDL FPI by sector",
+      hint: "Fortnightly FPI net investment and assets under custody by sector from NSDL, plus streaks, heatmap and an empirical backtest",
+      icon: Building2,
+      count: fpiPeriods > 0 ? `${fpiPeriods} fortnights` : undefined,
+    },
+  ];
+
+  return (
+    <div>
+      <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div
+          ref={tabListRef}
+          role="tablist"
+          aria-label="Institutional flows sections"
+          className="no-scrollbar flex max-w-full items-center gap-1 self-start overflow-x-auto rounded-full border border-line bg-surface p-1"
+        >
+          {tabs.map((t, idx) => {
+            const active = tab === t.key;
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.key}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                type="button"
+                role="tab"
+                id={`flows-tab-${t.key}`}
+                aria-selected={active}
+                aria-controls={`flows-panel-${t.key}`}
+                tabIndex={active ? 0 : -1}
+                title={t.hint}
+                onClick={() => selectTab(t.key)}
+                onKeyDown={(ev) => onTabKeyDown(ev, idx)}
+                className={cn(
+                  "focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors",
+                  active ? "bg-ink text-bg" : "text-muted hover:bg-surface-muted hover:text-ink",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" aria-hidden />
+                {t.label}
+                {t.count && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 text-[10px] tabular-nums",
+                      active ? "bg-bg/20 text-bg" : "bg-surface-muted text-subtle",
+                    )}
+                  >
+                    {t.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11px] leading-relaxed text-subtle sm:text-right">
+          Two separate lenses on institutional money · formula{" "}
+          <span className="font-medium text-muted">flow_v1.0</span> · EOD / post-fortnight
+        </p>
+      </div>
+
+      <div className="card mb-6 flex items-start gap-3 px-4 py-3">
+        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warn" aria-hidden />
+        <p className="text-[11.5px] leading-relaxed text-muted">
+          <span className="font-medium text-ink">These two datasets measure different things and are never added together.</span>{" "}
+          NSE&apos;s daily FII/FPI cash figure is exchange-reported, provisional, combined-segment
+          cash-market turnover. NSDL&apos;s fortnightly sector table is custodian-settled net
+          investment across equity, debt and hybrid instruments with a publication lag. A negative
+          NSE FII cash day and a positive NSDL FPI fortnight can both be true at once.
+        </p>
+      </div>
+
+      <div role="tabpanel" id={`flows-panel-${tab}`} aria-labelledby={`flows-tab-${tab}`}>
+        {tab === "cash" ? (
+          <CashFlowsPanel cash={payload.cash} freshness={payload.freshness.institutional_flows} />
+        ) : (
+          <FpiSectorsPanel fpi={payload.fpi} freshness={payload.freshness.fpi_sector_flows} />
+        )}
+      </div>
+    </div>
+  );
+}

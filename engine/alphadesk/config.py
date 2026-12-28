@@ -1,0 +1,221 @@
+"""Centralized configuration for AlphaDesk engine."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+IST = ZoneInfo("Asia/Kolkata")
+
+# Resolve repo root: engine/alphadesk/config.py -> repo root is 3 levels up
+ENGINE_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = ENGINE_DIR.parent
+
+# Load root .env if present (never overrides explicit environment variables)
+load_dotenv(REPO_ROOT / ".env", override=False)
+
+
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize Postgres/Neon URLs to use psycopg v3 driver with SSL."""
+    url = raw_url.strip()
+    if not url:
+        return url
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://") and "+psycopg" not in url:
+        url = "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+@dataclass(frozen=True)
+class BreadthConfig:
+    """Configurable thresholds for Market Breadth & Regime Checklist (v1.0)."""
+
+    weak_50dma_threshold: float = 40.0
+    strong_50dma_threshold: float = 60.0
+    big_move_pct: float = 4.5
+    thrust_5d_pct: float = 20.0
+    thrust_10d_pct: float = 20.0
+    liquid_turnover_cr: float = 5.0
+    jump_anomaly_pct: float = 35.0
+    # Eligible main-board series for equal-weight breadth
+    mainboard_series: tuple[str, ...] = ("EQ", "BE", "BZ")
+    # How many trailing sessions of stock_indicators_daily to retain in hot DB (Neon 1 GB budget)
+    indicator_hot_sessions: int = 130
+    # How many years of daily_prices to retain in hot DB
+    price_hot_days: int = 1100
+    formula_version: str = "breadth_v1.0"
+    indicator_version: str = "ind_v1.1"
+    # Swing setups / presets run on liquid mainboard names (₹ cr 20-day median turnover floor)
+    liquid_turnover_cr: float = 5.0
+
+
+@dataclass(frozen=True)
+class SectorConfig:
+    """Configurable windows for Sector Intelligence & RRG approximation (sector_v1.0)."""
+
+    formula_version: str = "sector_v1.0"
+    # RRG benchmarks (all must exist in indices + index_daily)
+    benchmarks: tuple[str, ...] = (
+        "NIFTY_50",
+        "NIFTY_500",
+        "NIFTY_MIDCAP_150",
+        "NIFTY_SMALLCAP_250",
+        "NIFTY_TOTAL_MARKET",
+    )
+    overview_benchmark: str = "NIFTY_TOTAL_MARKET"
+    # RRG windows: (slow SMA observations, EMA smoothing observations)
+    daily_slow_sma: int = 50
+    daily_ema: int = 15
+    weekly_slow_sma: int = 10
+    weekly_ema: int = 3
+    ret_4w_sessions: int = 20
+    rank_change_sessions: int = 15
+    # Sectors with fewer mapped members are shown but flagged thin
+    thin_members_threshold: int = 5
+
+
+@dataclass(frozen=True)
+class FundamentalsConfig:
+    """Configurable rules for quarterly results, YoY, post-result move & sector aggregates (fund_v1.0)."""
+
+    formula_version: str = "fund_v1.0"
+    # AlphaDesk verdict threshold: strong profit growth with sales growth
+    post_result_cutoff_minutes: int = 15 * 60 + 30  # 15:30 IST
+    # Yahoo Finance fallback coverage defaults (partial third-party data; personal use)
+    yahoo_default_limit: int = 500
+    yahoo_min_at20_cr: float = 5.0
+    yahoo_pause_s: float = 0.3
+    # Sector blended score needs at least this many reported companies to be ranked
+    sector_min_reported: int = 2
+    # Winsorisation bounds for YoY growth in sector rankings (%)
+    yoy_clip_pct: float = 200.0
+
+
+@dataclass(frozen=True)
+class FlowConfig:
+    """Configurable rules for Institutional Flows (flow_v1.0)."""
+
+    formula_version: str = "flow_v1.0"
+    # Earliest NSDL fortnight that uses the current 23-sector taxonomy (file Apr302022).
+    fpi_since: date = date(2022, 4, 30)
+    # Empirical backtest: net equity flow at or above +/- this many ₹ cr is a signal.
+    backtest_threshold_cr: float = 1000.0
+    # Trailing fortnights used for the "6M cumulative net" metric (6 months ≈ 12 fortnights).
+    cum_window_fortnights: int = 12
+    # NSDL static pages are served from the /web/ root.
+    nsdl_web_root: str = "https://www.fpi.nsdl.co.in/web"
+    nsdl_selection_path: str = "/Reports/FPI_Fortnightly_Selection.aspx"
+    nsdl_static_dir: str = "/StaticReports/Fortnightly_Sector_wise_FII_Investment_Data"
+    # NSE FII/DII provisional cash endpoint (latest session only; needs a cookie warm-up).
+    nse_fii_dii_bootstrap_url: str = "https://www.nseindia.com/reports/fii-dii"
+    nse_fii_dii_api_url: str = "https://www.nseindia.com/api/fiidiiTradeReact"
+    # Optional Upstox Market Information API (NSE cash only; needs a personal Analytics Token).
+    upstox_base_url: str = "https://api.upstox.com/v2/market"
+
+
+@dataclass(frozen=True)
+class ReportConfig:
+    """Configurable rules for the Phase 5 automated report engine (report_v1.0)."""
+
+    formula_version: str = "report_v1.0"
+    # Scheduled editions in IST (weekdays, holiday-gated by market_calendar).
+    morning_slot_ist: str = "08:30"
+    prelim_slot_ist: str = "16:15"
+    final_slot_ist: str = "20:00"
+    # Max age (days) of a reused global snapshot when a fresh fetch fails.
+    global_fallback_max_age_days: int = 4
+    # Per-feed RSS item cap stored in a report snapshot.
+    rss_items_per_feed: int = 8
+    # Default report reader base URL used for Telegram links.
+    telegram_enabled: bool = field(
+        default_factory=lambda: bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+        and bool(os.getenv("TELEGRAM_CHAT_ID", "").strip())
+    )
+
+
+@dataclass(frozen=True)
+class ResearchConfig:
+    """Configurable rules for Phase 6 Market Data Intelligence (study_v1.0)."""
+
+    formula_version: str = "study_v1.0"
+    history_years: int = 20
+    # Rolling window used by the Multibaggers study (5 calendar years ≈ 1,260 sessions).
+    five_year_sessions: int = 1260
+    # Minimum sessions required after a candidate base before it can qualify.
+    min_future_sessions: int = 250
+    # Rolling 5Y qualifying thresholds for Multibaggers.
+    multibagger_threshold: float = 5.0
+    multibagger_ten_threshold: float = 10.0
+    # Dip / rise thresholds for Comebacks.
+    comeback_drawdown_pct: float = 90.0
+    comeback_rise_multiple: float = 5.0
+    # Default number of recent trading sessions for which Data Points are generated.
+    data_point_days: int = 10
+    # yfinance batch size for the one-time cold archive backfill.
+    yahoo_batch_size: int = 60
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_name: str = field(default_factory=lambda: os.getenv("APP_NAME", "AlphaDesk"))
+    database_url: str = field(
+        default_factory=lambda: normalize_database_url(os.getenv("DATABASE_URL", ""))
+    )
+    data_dir: Path = field(
+        default_factory=lambda: (REPO_ROOT / os.getenv("DATA_DIR", "data")).resolve()
+    )
+    initial_backfill_months: int = field(
+        default_factory=lambda: int(os.getenv("INITIAL_BACKFILL_MONTHS", "18"))
+    )
+    index_history_years: int = field(
+        default_factory=lambda: int(os.getenv("INDEX_HISTORY_YEARS", "6"))
+    )
+    http_timeout_s: int = 30
+    http_max_retries: int = 3
+    polite_delay_s: float = 0.35
+    breadth: BreadthConfig = field(default_factory=BreadthConfig)
+    sector: SectorConfig = field(default_factory=SectorConfig)
+    fundamentals: FundamentalsConfig = field(default_factory=FundamentalsConfig)
+    flows: FlowConfig = field(default_factory=FlowConfig)
+    reports: ReportConfig = field(default_factory=ReportConfig)
+    research: "ResearchConfig" = field(default_factory=lambda: ResearchConfig())
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.data_dir / "raw"
+
+    @property
+    def parquet_dir(self) -> Path:
+        return self.data_dir / "parquet"
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith("postgresql")
+
+    def require_database_url(self) -> str:
+        if not self.database_url:
+            raise RuntimeError(
+                "DATABASE_URL is not set. Add your free Neon Postgres connection string "
+                "to `.env` at the project root (see `.env.example`), or pass `--db sqlite:///...` "
+                "for isolated local testing."
+            )
+        return self.database_url
+
+
+def get_settings(db_override: str | None = None) -> Settings:
+    base = Settings()
+    if db_override:
+        return Settings(
+            app_name=base.app_name,
+            database_url=normalize_database_url(db_override),
+            data_dir=base.data_dir,
+            initial_backfill_months=base.initial_backfill_months,
+            index_history_years=base.index_history_years,
+        )
+    return base

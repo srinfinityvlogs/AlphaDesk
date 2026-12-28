@@ -1,0 +1,438 @@
+"""CLI entrypoint for the AlphaDesk data engine."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from datetime import date, timedelta
+from pathlib import Path
+
+from sqlalchemy import func, select
+
+from alphadesk.calendar_seed import now_ist
+from alphadesk.config import get_settings
+from alphadesk.db import build_engine, init_schema
+from alphadesk.models import (
+    CorporateEvent,
+    DailyPrice,
+    DatasetFreshness,
+    FinancialResult,
+    FpiSectorBacktest,
+    FpiSectorFlow,
+    IndexDaily,
+    IndexRrgDaily,
+    InstitutionalFlowDaily,
+    MarketBreadthDaily,
+    Report,
+    SectorFundamentalsQuarterly,
+    SectorMetricsDaily,
+    Stock,
+)
+from alphadesk.report_engine import generate_report
+from alphadesk.research.archive import backfill_history
+from alphadesk.pipeline import (
+    ingest_single_trading_day,
+    recompute_all_indicators_and_breadth,
+    recompute_flow_derivatives,
+    recompute_result_derivatives,
+    recompute_sector_fundamentals,
+    recompute_sector_intelligence,
+    run_amfi_import,
+    run_backfill,
+    run_manual_fpi_import,
+    run_manual_results_import,
+    run_seed_master,
+    run_sync_fii_dii,
+    run_sync_flows,
+    run_sync_index_history,
+    run_sync_nsdl_fpi,
+    run_yahoo_results_import,
+    seed_reference_tables,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="alphadesk", description="AlphaDesk Indian Equity Data Engine CLI")
+    parser.add_argument("--db", dest="db_url", default=None, help="Override DATABASE_URL (e.g., sqlite:///test.db)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init-db", help="Create Phase 1 tables and seed data_sources + NSE holiday calendar")
+
+    p_master = sub.add_parser("seed-master", help="Download EQUITY_L.csv and Nifty index constituents")
+    p_master.add_argument("--refresh", action="store_true", help="Ignore local cache for today")
+
+    p_bf = sub.add_parser("backfill", help="Backfill trailing N months of NSE EOD data + compute breadth")
+    p_bf.add_argument("--months", type=int, default=18)
+    p_bf.add_argument("--end", type=str, default=None, help="YYYY-MM-DD (default: today IST)")
+    p_bf.add_argument("--no-recompute", action="store_true")
+
+    p_daily = sub.add_parser("daily", help="Catch up missing recent trading days and recompute breadth")
+    p_daily.add_argument("--days", type=int, default=7, help="Lookback calendar days to catch up (for wake-from-sleep)")
+
+    sub.add_parser("recompute", help="Recompute indicators, market breadth & sector intelligence from stored data")
+
+    p_resec = sub.add_parser("recompute-sectors", help="Recompute Phase 2 sector metrics, ranks & RRG only")
+    p_resec.add_argument("--no-init", action="store_true", help="Skip schema ensure")
+
+    p_bidx = sub.add_parser("backfill-indices", help="Backfill official Nifty Indices OHLC history (default 6Y, 33 core indices)")
+    p_bidx.add_argument("--years", type=int, default=6)
+    p_bidx.add_argument("--end", type=str, default=None, help="YYYY-MM-DD (default: today IST)")
+
+    p_amfi = sub.add_parser("import-amfi", help="Import official AMFI half-yearly market-cap .xlsx/.csv")
+    p_amfi.add_argument("file", type=Path)
+    p_amfi.add_argument("--as-of", type=str, required=True, help="YYYY-MM-DD (e.g., 2026-06-30)")
+
+    p_res = sub.add_parser(
+        "import-results",
+        help="Import manual quarterly results (.csv/.xlsx, ₹ crore) and recompute YoY, OPM, post-result move & sector aggregates",
+    )
+    p_res.add_argument("file", type=Path)
+
+    p_yh = sub.add_parser(
+        "import-results-yahoo",
+        help="Fallback: fetch quarterly statements from Yahoo Finance for liquid stocks (partial, personal use)",
+    )
+    p_yh.add_argument("--limit", type=int, default=None, help="Max stocks by 20-day turnover (default: config, 500)")
+    p_yh.add_argument("--min-at20", type=float, default=None, help="Minimum 20-day median turnover in ₹ cr (default: 5)")
+    p_yh.add_argument("--symbols", type=str, default=None, help="Comma-separated NSE symbols instead of a turnover screen")
+    p_yh.add_argument("--pause", type=float, default=None, help="Polite pause between tickers in seconds (default: 0.3)")
+    p_yh.add_argument("--skip-existing", action="store_true", help="Skip stocks that already have Yahoo-sourced rows")
+
+    sub.add_parser("recompute-fundamentals", help="Recompute result derivatives (YoY, OPM, post-result move) & sector Revenue/Profit")
+
+    p_flows = sub.add_parser(
+        "sync-flows",
+        help="Sync NSE FII/DII daily cash (latest session) + NSDL fortnightly FPI sector flows, then recompute flow_v1.0",
+    )
+    p_flows.add_argument("--since", type=str, default=None, help="Earliest NSDL period_end YYYY-MM-DD (default: 2022-04-30)")
+    p_flows.add_argument("--limit", type=int, default=None, help="Only the most recent N missing NSDL fortnights")
+    p_flows.add_argument("--refresh-nsdl", action="store_true", help="Refetch cached NSDL pages (also latest filled fortnight)")
+    p_flows.add_argument("--refresh-nse", action="store_true", help="Bypass the NSE JSON cache for today")
+    p_flows.add_argument("--skip-fii", action="store_true", help="Skip the NSE FII/DII step")
+    p_flows.add_argument("--skip-fpi", action="store_true", help="Skip the NSDL FPI sector step")
+
+    p_fpi = sub.add_parser(
+        "backfill-fpi-sectors",
+        help="Backfill NSDL fortnightly sector-wise FPI flows since 30 Apr 2022",
+    )
+    p_fpi.add_argument("--since", type=str, default=None, help="Earliest period_end YYYY-MM-DD (default: 2022-04-30)")
+    p_fpi.add_argument("--limit", type=int, default=None, help="Only the most recent N missing fortnights")
+    p_fpi.add_argument("--refresh", action="store_true", help="Refetch cached NSDL pages")
+
+    p_fii = sub.add_parser("sync-fii-dii", help="Sync NSE FII/DII provisional cash for the latest session (+ optional Upstox)")
+    p_fii.add_argument("--refresh", action="store_true", help="Bypass the NSE JSON cache for today")
+    p_fii.add_argument("--no-upstox", action="store_true", help="Do not call Upstox even if UPSTOX_ANALYTICS_TOKEN is set")
+
+    p_ifpi = sub.add_parser(
+        "import-fpi-sectors",
+        help="Manual fallback: import tidy .csv/.xlsx or saved NSDL .html FPI sector data and recompute flow_v1.0",
+    )
+    p_ifpi.add_argument("file", type=Path)
+
+    sub.add_parser("recompute-flows", help="Recompute flow_v1.0 derivatives (streaks, 6M cumulative, backtest) from stored data")
+
+    p_rep = sub.add_parser(
+        "generate-report",
+        help="Generate a Phase 5 automated report edition (morning | prelim | final) from stored data",
+    )
+    p_rep.add_argument("--type", dest="report_type", required=True, choices=["morning", "prelim", "final"])
+    p_rep.add_argument("--date", type=str, default=None, help="Report date YYYY-MM-DD (default: today IST)")
+    p_rep.add_argument("--no-global", action="store_true", help="Skip the live Yahoo global snapshot fetch")
+    p_rep.add_argument("--no-rss", action="store_true", help="Skip RSS headline fetching")
+    p_rep.add_argument("--no-prelim", action="store_true", help="Skip Yahoo preliminary index quotes (prelim only)")
+    p_rep.add_argument("--no-telegram", action="store_true", help="Never send a Telegram push")
+
+    p_st = sub.add_parser(
+        "run-studies",
+        help="Phase 6: run DuckDB studies over the 20Y archive (Data Points, Multibaggers, Comebacks, Themes)",
+    )
+    p_st.add_argument("--as-of", type=str, default=None, help="YYYY-MM-DD (default: archive end)")
+    p_st.add_argument("--dp-days", type=int, default=None, help="Sessions of Data Points (default: 10)")
+    p_st.add_argument("--skip-multibaggers", action="store_true")
+    p_st.add_argument("--skip-comebacks", action="store_true")
+    p_st.add_argument("--skip-data-points", action="store_true")
+    p_st.add_argument("--skip-themes", action="store_true")
+
+    p_bh = sub.add_parser(
+        "backfill-history",
+        help="Phase 6: build the local 20Y ZSTD Parquet archive (Nifty Indices + Yahoo Finance equities)",
+    )
+    p_bh.add_argument("--years", type=int, default=20)
+    p_bh.add_argument("--end", type=str, default=None, help="YYYY-MM-DD (default: today IST)")
+    p_bh.add_argument("--limit", type=int, default=None, help="Only the first N active stocks (testing)")
+    p_bh.add_argument("--batch-size", type=int, default=None)
+    p_bh.add_argument("--refresh", action="store_true", help="Ignore cached API batches and refetch")
+    p_bh.add_argument("--skip-indices", action="store_true")
+    p_bh.add_argument("--skip-equities", action="store_true")
+
+    sub.add_parser("health", help="Print DB row counts and dataset freshness status")
+
+    args = parser.parse_args()
+    settings = get_settings(db_override=args.db_url)
+    db_url = settings.require_database_url()
+    engine = build_engine(db_url)
+
+    if args.cmd == "init-db":
+        init_schema(engine)
+        with engine.begin() as conn:
+            res = seed_reference_tables(conn)
+        print(f"Schema initialized successfully. Seeded: {res}")
+
+    elif args.cmd == "seed-master":
+        init_schema(engine)
+        run_seed_master(engine, settings, refresh=args.refresh)
+        print("Equity master and Nifty index constituents synced.")
+
+    elif args.cmd == "backfill":
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        end_dt = date.fromisoformat(args.end) if args.end else now_ist().date()
+        tallies = run_backfill(engine, settings, months=args.months, end_date=end_dt, recompute=not args.no_recompute)
+        print(f"Backfill complete: {tallies}")
+
+    elif args.cmd == "daily":
+        today = now_ist().date()
+        start = today - timedelta(days=args.days)
+        ran_any = False
+        cur = start
+        while cur <= today:
+            if cur == today and now_ist().hour < 18:
+                cur += timedelta(days=1)
+                continue
+            status = ingest_single_trading_day(
+                engine,
+                settings,
+                cur,
+                skip_if_present=True,
+                fetch_index_snapshot=((today - cur).days <= 3),
+            )
+            if status == "SUCCESS":
+                ran_any = True
+            print(f"{cur}: {status}")
+            cur += timedelta(days=1)
+        if ran_any:
+            res = recompute_all_indicators_and_breadth(engine, settings)
+            print(f"Recomputed: {res}")
+
+    elif args.cmd == "recompute":
+        init_schema(engine)
+        res = recompute_all_indicators_and_breadth(engine, settings)
+        print(f"Recomputed: {res}")
+
+    elif args.cmd == "recompute-sectors":
+        if not args.no_init:
+            init_schema(engine)
+        res = recompute_sector_intelligence(engine, settings)
+        print(f"Recomputed sectors: {res}")
+
+    elif args.cmd == "backfill-indices":
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        end_dt = date.fromisoformat(args.end) if args.end else now_ist().date()
+        start_dt = end_dt - timedelta(days=int(round(args.years * 365.25)))
+        res = run_sync_index_history(engine, settings, start_dt, end_dt)
+        failed = len(res.get("indices_failed") or {})
+        print(
+            f"Index history backfilled [{start_dt} -> {end_dt}]: rows_in={res.get('rows_in')} "
+            f"rows_upserted={res.get('rows_upserted')} indices_ok={len(res.get('indices_ok') or [])} "
+            f"failed={failed}"
+        )
+        if failed:
+            print(f"Failed indices: {res.get('indices_failed')}")
+
+    elif args.cmd == "import-amfi":
+        res = run_amfi_import(engine, args.file, date.fromisoformat(args.as_of))
+        print(f"AMFI imported: {res}. Recomputing breadth...")
+        recompute_all_indicators_and_breadth(engine, settings)
+
+    elif args.cmd == "import-results":
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        try:
+            res = run_manual_results_import(engine, settings, args.file)
+        except Exception as exc:
+            print(f"Import failed: {exc}")
+            raise SystemExit(1) from exc
+        print(f"Manual results import: {res}")
+
+    elif args.cmd == "import-results-yahoo":
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else None
+        res = run_yahoo_results_import(
+            engine,
+            settings,
+            symbols=syms,
+            limit=args.limit,
+            min_at20_cr=args.min_at20,
+            pause_s=args.pause,
+            skip_existing=args.skip_existing,
+        )
+        summary = {k: v for k, v in res.items() if k not in ("error_samples", "unknown_symbols")}
+        print(f"Yahoo Finance results import: {summary}")
+        if res.get("error_samples"):
+            print(f"Sample issues: {res['error_samples']}")
+
+    elif args.cmd == "recompute-fundamentals":
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        deriv = recompute_result_derivatives(engine)
+        sf = recompute_sector_fundamentals(engine, settings)
+        print(f"Derivatives: {deriv}")
+        print(f"Sector fundamentals: {sf}")
+
+    elif args.cmd == "sync-flows":
+        init_schema(engine)
+        since_dt = date.fromisoformat(args.since) if args.since else None
+        fii = None
+        fpi = None
+        if not args.skip_fii:
+            fii = run_sync_fii_dii(engine, settings, refresh=args.refresh_nse)
+            print(f"NSE FII/DII: {fii}")
+        if not args.skip_fpi:
+            fpi = run_sync_nsdl_fpi(
+                engine, settings, since=since_dt, limit=args.limit, refresh=args.refresh_nsdl
+            )
+            print(
+                f"NSDL FPI sectors: options={fpi['options']} targets={fpi['targets']} "
+                f"imported={fpi['imported_periods']} latest={fpi['latest_imported']} "
+                f"rows={fpi['rows_upserted']} failed={len(fpi['failed'])} error={fpi['error']}"
+            )
+            if fpi["failed"]:
+                for fn, msg in list(fpi["failed"].items())[:12]:
+                    print(f"  FAILED {fn}: {msg}")
+        if not (args.skip_fii and args.skip_fpi):
+            derived = recompute_flow_derivatives(engine, settings, refresh_freshness=True)
+            print(f"Flow derivatives: {derived}")
+
+    elif args.cmd == "backfill-fpi-sectors":
+        init_schema(engine)
+        since_dt = date.fromisoformat(args.since) if args.since else None
+        fpi = run_sync_nsdl_fpi(engine, settings, since=since_dt, limit=args.limit, refresh=args.refresh)
+        print(
+            f"NSDL FPI backfill: options={fpi['options']} targets={fpi['targets']} "
+            f"imported={fpi['imported_periods']} latest={fpi['latest_imported']} "
+            f"rows={fpi['rows_upserted']} failed={len(fpi['failed'])} aborted={fpi['aborted']} error={fpi['error']}"
+        )
+        if fpi["failed"]:
+            for fn, msg in list(fpi["failed"].items())[:20]:
+                print(f"  FAILED {fn}: {msg}")
+
+    elif args.cmd == "sync-fii-dii":
+        init_schema(engine)
+        fii = run_sync_fii_dii(
+            engine, settings, refresh=args.refresh, fetch_upstox=not args.no_upstox
+        )
+        print(f"NSE FII/DII: {fii}")
+
+    elif args.cmd == "import-fpi-sectors":
+        init_schema(engine)
+        try:
+            res = run_manual_fpi_import(engine, settings, args.file)
+        except Exception as exc:
+            print(f"FPI import failed: {exc}")
+            raise SystemExit(1) from exc
+        print(f"Manual FPI sector import: {res}")
+
+    elif args.cmd == "recompute-flows":
+        init_schema(engine)
+        res = recompute_flow_derivatives(engine, settings, refresh_freshness=True)
+        print(f"Flow derivatives: {res}")
+
+    elif args.cmd == "generate-report":
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        rdate = date.fromisoformat(args.date) if args.date else None
+        res = generate_report(
+            engine,
+            settings,
+            args.report_type,
+            rdate,
+            fetch_global=not args.no_global,
+            fetch_rss=not args.no_rss,
+            fetch_prelim=not args.no_prelim,
+            send_telegram=not args.no_telegram,
+        )
+        for key, value in res.items():
+            if key != "telegram":
+                print(f"  {key}: {value}")
+        print(f"  telegram: {res.get('telegram')}")
+        if res.get("status") == "FAILED":
+            raise SystemExit(1)
+
+    elif args.cmd == "run-studies":
+        from alphadesk.research.runner import run_studies
+
+        res = run_studies(
+            engine,
+            settings,
+            as_of=date.fromisoformat(args.as_of) if args.as_of else None,
+            dp_days=args.dp_days,
+            skip_multibaggers=args.skip_multibaggers,
+            skip_comebacks=args.skip_comebacks,
+            skip_data_points=args.skip_data_points,
+            skip_themes=args.skip_themes,
+            log=print,
+        )
+        print(f"Studies stored as of {res['as_of_date']} ({res['status']}) in {res['duration_s']}s: {res['counts']}")
+
+    elif args.cmd == "backfill-history":
+        res = backfill_history(
+            engine,
+            settings,
+            years=args.years,
+            as_of=date.fromisoformat(args.end) if args.end else None,
+            limit=args.limit,
+            batch_size=args.batch_size,
+            refresh=args.refresh,
+            skip_indices=args.skip_indices,
+            skip_equities=args.skip_equities,
+            log=print,
+        )
+        idx = res.get("indices") or {}
+        eq = res.get("equities") or {}
+        print(
+            f"History archive ready: indices={idx.get('indices')} ({idx.get('rows')} rows) · "
+            f"equities={eq.get('symbols')}/{eq.get('requested')} ({eq.get('rows')} rows, missing {eq.get('missing_count')})"
+        )
+
+    elif args.cmd == "health":
+        with engine.connect() as conn:
+            print("=== AlphaDesk DB Summary ===")
+            for label, tbl in [
+                ("stocks", Stock),
+                ("daily_prices", DailyPrice),
+                ("index_daily", IndexDaily),
+                ("market_breadth_daily", MarketBreadthDaily),
+                ("sector_metrics_daily", SectorMetricsDaily),
+                ("index_rrg_daily", IndexRrgDaily),
+                ("financial_results", FinancialResult),
+                ("corporate_events", CorporateEvent),
+                ("sector_fundamentals_quarterly", SectorFundamentalsQuarterly),
+                ("institutional_flows_daily", InstitutionalFlowDaily),
+                ("fpi_sector_flows", FpiSectorFlow),
+                ("fpi_sector_backtest", FpiSectorBacktest),
+                ("reports", Report),
+            ]:
+                cnt = conn.execute(select(func.count()).select_from(tbl)).scalar_one()
+                print(f"  {label:<24}: {cnt:,}")
+            print("\n=== Dataset Freshness ===")
+            for row in conn.execute(select(DatasetFreshness)).all():
+                print(
+                    f"  {row.dataset_key:<20} | {row.status:<16} | latest={row.latest_data_date} | rows={row.row_count:,} | warnings={row.warning_count}"
+                )
+
+
+if __name__ == "__main__":
+    main()

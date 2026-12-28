@@ -1,0 +1,278 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f4f4f0;
+  --surface: #ffffff;
+  --surface-2: #fbfbf8;
+  --surface-muted: #ecece6;
+  --border: #e2e1d9;
+  --border-strong: #cfcec3;
+  --text: #14171a;
+  --text-muted: #565d66;
+  --text-subtle: #858c95;
+  --brand: #0f766e;
+  --brand-strong: #115e59;
+  --brand-soft: #e2f3f0;
+  --pos: #15803d;
+  --pos-soft: #e4f4e9;
+  --neg: #be123c;
+  --neg-soft: #fbe7ec;
+  --warn: #b45309;
+  --warn-soft: #fcf0dc;
+  --info: #1d4ed8;
+  --info-soft: #e7eefc;
+  --plum: #6d28d9;
+  --plum-soft: #efe9fc;
+  --grid: #e7e6df;
+  --shadow-card: 0 1px 2px rgba(20, 23, 26, 0.04), 0 8px 24px -18px rgba(20, 23, 26, 0.25);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #090b0d;
+  --surface: #101316;
+  --surface-2: #0d1012;
+  --surface-muted: #171b1f;
+  --border: #20262b;
+  --border-strong: #2d353c;
+  --text: #edeff1;
+  --text-muted: #98a2ac;
+  --text-subtle: #65707b;
+  --brand: #2dd4bf;
+  --brand-strong: #5eead4;
+  --brand-soft: rgba(45, 212, 191, 0.11);
+  --pos: #34d399;
+  --pos-soft: rgba(52, 211, 153, 0.11);
+  --neg: #fb7185;
+  --neg-soft: rgba(251, 113, 133, 0.11);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.11);
+  --info: #7da6ff;
+  --info-soft: rgba(125, 166, 255, 0.11);
+  --plum: #b79bff;
+  --plum-soft: rgba(183, 155, 255, 0.11);
+  --grid: #1a2025;
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.02) inset, 0 18px 40px -28px rgba(0, 0, 0, 0.8);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-muted: var(--surface-muted);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-ink: var(--text);
+  --color-muted: var(--text-muted);
+  --color-subtle: var(--text-subtle);
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
+  --color-pos: var(--pos);
+  --color-pos-soft: var(--pos-soft);
+  --color-neg: var(--neg);
+  --color-neg-soft: var(--neg-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-plum: var(--plum);
+  --color-plum-soft: var(--plum-soft);
+  --color-grid: var(--grid);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: var(--font-instrument-serif), "Iowan Old Style", Georgia, "Times New Roman", serif;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" on, "lnum" on;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--brand);
+  color: var(--surface);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+
+.card-muted {
+  background-color: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.hairline {
+  background-color: var(--border);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* Subtle paper grain for the page canvas */
+.paper-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--border) 35%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--border) 35%, transparent) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+.focus-ring {
+  outline: none;
+}
+.focus-ring:focus-visible {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--brand);
+}
+
+/* Recharts resets: keep tooltips crisp on both themes */
+.recharts-default-tooltip {
+  border-radius: 10px !important;
+}
+.recharts-surface:focus {
+  outline: none;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+.animate-pulse-dot {
+  animation: pulse-dot 2.2s ease-in-out infinite;
+}
+
+/* ---------------------------------------------------------------------------
+   Phase 5 — report reader
+   The reader's A−/A+ control sets --reader-scale; everything inside the
+   article uses em-relative sizes so type, tables and chips scale together.
+--------------------------------------------------------------------------- */
+.report-article {
+  font-size: calc(1rem * var(--reader-scale, 1));
+  line-height: 1.55;
+}
+
+@media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
+  /* Always print on white paper with light tokens, even if the reader is in Black theme. */
+  :root,
+  .dark {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #ffffff;
+    --surface-muted: #f3f4f6;
+    --border: #d1d5db;
+    --border-strong: #9ca3af;
+    --text: #111827;
+    --text-muted: #374151;
+    --text-subtle: #6b7280;
+    --brand: #0f766e;
+    --brand-strong: #115e59;
+    --brand-soft: #e6f4f1;
+    --pos: #15803d;
+    --pos-soft: #e8f5ec;
+    --neg: #be123c;
+    --neg-soft: #fdecef;
+    --warn: #b45309;
+    --warn-soft: #fdf3e2;
+    --info: #1d4ed8;
+    --info-soft: #eaf0fd;
+    --plum: #6d28d9;
+    --plum-soft: #f1ecfd;
+    --grid: #e5e7eb;
+    --shadow-card: none;
+    color-scheme: light;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  main {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .report-article {
+    font-size: 10.5pt !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .report-article a {
+    color: inherit !important;
+    text-decoration: none !important;
+  }
+
+  .report-article header {
+    break-after: avoid;
+  }
+
+  .report-article h1,
+  .report-article h2,
+  .report-article h3,
+  .report-article h4 {
+    break-after: avoid;
+  }
+
+  .break-inside-avoid {
+    break-inside: avoid;
+  }
+
+  .report-article table {
+    font-size: 0.92em;
+  }
+
+  .report-article .overflow-x-auto {
+    overflow: visible !important;
+  }
+}

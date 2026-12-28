@@ -1,0 +1,5 @@
+period_end,period_start,sector_name,net_equity_cr,net_debt_cr,net_hybrid_cr,net_total_cr,auc_equity_cr,auc_debt_cr,auc_hybrid_cr,auc_total_cr
+YYYY-MM-DD,YYYY-MM-DD,Financial Services,1200,0,0,1200,2400000,90000,10000,2500000
+YYYY-MM-DD,YYYY-MM-DD,Information Technology,-350,0,0,-350,450000,0,0,450000
+YYYY-MM-DD,YYYY-MM-DD,Others,80,0,0,80,300000,20000,5000,325000
+YYYY-MM-DD,YYYY-MM-DD,Grand Total,930,0,0,930,3150000,110000,15000,3275000
