@@ -122,6 +122,12 @@ Telegram secrets are configured.
 5. Optionally set the GitHub variable `APP_BASE_URL` to that URL and redeploy if you change it.
 6. Optional: **Settings → Domains** to attach a custom domain.
 
+> **Next.js version floor:** keep `web/package.json` on **`next` ≥ `15.5.31`** (the latest 15.5 backport).
+> Vercel blocks deploys of Next.js versions affected by CVE-2025-66478 at the deploy gate (“Vulnerable
+> version of Next.js detected”); the repo was moved from `15.5.0` to `15.5.31` on 2026-12-28. `sharp`
+> is resolved via `npm audit fix` at `0.35.6`; the only remaining `npm audit` note is Next's internal
+> build-time `postcss@8.4.31`, which would need the Next.js 16 major upgrade to clear.
+
 Notes:
 - All data pages (`/`, `/reports`, `/reports/[id]`, `/data-health`, APIs …) are dynamic
   (`export const dynamic = "force-dynamic"`) and read Neon per request, so new report editions
@@ -353,6 +359,7 @@ curl -s https://<your-app>/api/reports/<report_id> | head -c 400
 | Action fails “DATABASE_URL repository secret is not set” | Add the secret in repo settings (§2.2). |
 | Action succeeds with all inputs `Pending Update` | The Mac hasn't ingested NSE EOD/flows yet; run `alphadesk daily` then `alphadesk sync-flows` locally, then re-dispatch `final`. |
 | Web page shows “Database unavailable” | Wrong/missing `DATABASE_URL` in Vercel env vars, or Neon project suspended (it wakes on first query). |
+| Vercel build succeeds, then deploy says “Vulnerable version of Next.js detected” (CVE-2025-66478) | The pinned `next` version is below the patched release. Keep `web/package.json` at `next` ≥ `15.5.31`, run `npm install`, commit both `package.json` and `package-lock.json`, push, and redeploy. |
 | `reports` row missing in Data Health | Run `alphadesk generate-report` once (it seeds `dataset_freshness`); or `alphadesk init-db`. |
 | `/market-data` says the archive is missing / setup needed | Run `cd engine && .venv/bin/alphadesk backfill-history` then `alphadesk run-studies` on the Mac (the Parquet archive is local-only and not deployed). |
 | A custom theme shows **Pending Update** | It is saved in `theme_baskets` but not computed yet — run `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` on the Mac. |

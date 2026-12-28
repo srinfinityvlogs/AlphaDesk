@@ -2,6 +2,17 @@
 
 All notable changes to the Personal Indian Equity Market Intelligence Platform are recorded here.
 
+## [0.7.1] — 2026-12-28 (Vercel deploy unblocked: Next.js security update)
+
+### Fixed
+- **Vercel deployment blocked by CVE-2025-66478** (“Vulnerable version of Next.js detected”): `web/package.json` pinned Next.js `15.5.0`. Upgraded to **Next.js `15.5.31`** (latest 15.5 backport) and ran `npm audit fix`, which also bumped the optional `sharp` image dependency `0.34.5 → 0.35.6` (patched libvips/libheif/librsvg advisories). `web/package-lock.json` updated. No application code changed.
+- Known residual audit note: Next.js 15.5.31 pins its internal build-time `postcss@8.4.31`; clearing that advisory requires Next.js 16 (major upgrade) and is not part of the Vercel Next.js block. The app does not process user-supplied CSS.
+
+### Verified
+- `npm run lint` (tsc) clean; `npm run build` clean on Next.js 15.5.31 — same 33 routes.
+- Local production smoke against live Neon: `/`, `/market-data`, `/flows`, `/reports`, `/data-health`, `/data-sources`, `/methodology`, `/api/health` all HTTP 200 (DB connected).
+- `IMPLEMENTATION_STATUS.md` and `DEPLOYMENT.md` updated with deployment status and CVE troubleshooting.
+
 ## [0.7.0] — 2026-12-27 (Phase 6: Market Data Intelligence + Upstox ₹ crore fix)
 
 ### Added — Data Engine (`engine/`)
