@@ -1,10 +1,14 @@
 import Link from "next/link";
+import { isAccessGateEnabled } from "@/lib/access";
+import { LockButton } from "@/components/auth/LockButton";
 
 const exploreLinks = [
   { href: "/", label: "Dashboard" },
   { href: "/breadth", label: "Market Breadth" },
   { href: "/sectors", label: "Sectors" },
   { href: "/stocks", label: "Stocks" },
+  { href: "/watchlist", label: "Watchlist" },
+  { href: "/journal", label: "Journal" },
   { href: "/screeners", label: "Screeners" },
   { href: "/earnings", label: "Earnings" },
   { href: "/flows", label: "Flows" },
@@ -23,6 +27,7 @@ const studyLinks = [
 ];
 
 export function SiteFooter() {
+  const gateEnabled = isAccessGateEnabled();
   return (
     <footer className="no-print mt-12 border-t border-line bg-surface-2">
       <div className="mx-auto grid grid-cols-1 max-w-[1320px] gap-9 px-4 py-11 sm:px-6 md:grid-cols-[1.5fr_1fr_1fr] lg:px-8">
@@ -37,8 +42,9 @@ export function SiteFooter() {
             A calm, honest read on the Indian equity market: official NSE end-of-day data,
             transparent breadth calculations, a 10-check regime, a stock-intelligence layer
             (screeners, swing setups, charts, earnings), deterministic morning and post-market
-            reports, and 20-year market-data studies from a local Parquet archive — with every
-            metric labelled Sourced or Calculated and every dataset carrying its freshness.
+            reports, 20-year market-data studies from a local Parquet archive, and a personal
+            workspace with a watchlist and optional trading journal — with every metric labelled
+            Sourced or Calculated and every dataset carrying its freshness.
           </p>
           <div className="mt-4 flex flex-wrap gap-1.5 text-[10px] font-medium text-subtle">
             <span className="rounded-md border border-line bg-surface px-2 py-1">breadth_v1.0</span>
@@ -48,6 +54,7 @@ export function SiteFooter() {
             <span className="rounded-md border border-line bg-surface px-2 py-1">flow_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">report_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">study_v1.0</span>
+            <span className="rounded-md border border-line bg-surface px-2 py-1">ops_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">EOD only</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">India · IST</span>
           </div>
@@ -107,6 +114,12 @@ export function SiteFooter() {
             </Link>{" "}
             rather than silently adjusted.
           </p>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-subtle">
+              Personal workspace · watchlist + journal
+            </span>
+            {gateEnabled && <LockButton />}
+          </div>
         </div>
       </div>
     </footer>

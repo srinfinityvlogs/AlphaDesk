@@ -10,6 +10,8 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Market Breadth", href: "/breadth", active: true },
   { label: "Sectors", href: "/sectors", active: true },
   { label: "Stocks", href: "/stocks", active: true },
+  { label: "Watchlist", href: "/watchlist", active: true },
+  { label: "Journal", href: "/journal", active: true },
   { label: "Screeners", href: "/screeners", active: true },
   { label: "Earnings", href: "/earnings", active: true },
   { label: "Flows", href: "/flows", active: true },

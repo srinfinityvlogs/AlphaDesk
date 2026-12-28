@@ -1,10 +1,16 @@
 import Link from "next/link";
-import { AlertTriangle, ArrowRight } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  DatabaseBackup,
+  Star,
+} from "lucide-react";
 import { getDataHealthPayload } from "@/lib/queries";
 import { getReportArchive } from "@/lib/reports-server";
 import { fmtReportDate, reportStatusMeta } from "@/lib/reports";
-import { cn, fmtDateIN, fmtIstStamp, fmtNum, fmtPct } from "@/lib/format";
-import { runStatusMeta } from "@/lib/ui";
+import { cn, fmtDateIN, fmtDateTimeIST, fmtIstStamp, fmtNum, fmtPct } from "@/lib/format";
+import { runStatusMeta, type BadgeTone } from "@/lib/ui";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Panel, PanelHeader } from "@/components/ui/Panel";
 import { Badge } from "@/components/ui/Badge";
@@ -37,6 +43,66 @@ function fmtDuration(ms: number | null): string {
   const s = ms / 1000;
   if (s < 60) return `${s.toFixed(1)} s`;
   return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+
+/* --------------------------------------------------------------------------------------- */
+/* Phase 7 · ops_v1.0 digest & backup state (stored in dataset_freshness details_json)      */
+/* --------------------------------------------------------------------------------------- */
+
+interface OpsIssue {
+  code?: string;
+  severity?: string;
+  title?: string;
+  detail?: string;
+}
+
+interface OpsHealthDetails {
+  formula_version?: string;
+  severity?: string;
+  status_label?: string;
+  checked_at?: string | null;
+  issue_count?: number;
+  issues?: OpsIssue[];
+  telegram_configured?: boolean;
+  last_alert_at?: string | null;
+  last_alert_status?: string | null;
+  last_alert_error?: string | null;
+  metrics?: Record<string, unknown>;
+  note?: string;
+}
+
+interface OpsBackupDetails {
+  formula_version?: string;
+  format?: string;
+  latest_backup_at?: string | null;
+  file?: string | null;
+  size_mb?: number | null;
+  total_rows?: number | null;
+  table_count?: number | null;
+  sha256?: string | null;
+  restore_command?: string | null;
+  kept_archives?: string[];
+  retention_keep?: number | null;
+  remote_sync?: boolean;
+  note?: string | null;
+  row_counts?: Record<string, number>;
+}
+
+function opsSeverityMeta(severity: string | undefined | null): { label: string; tone: BadgeTone } {
+  switch ((severity ?? "").toUpperCase()) {
+    case "OK":
+      return { label: "OK", tone: "pos" };
+    case "WARNING":
+      return { label: "Warning", tone: "warn" };
+    case "CRITICAL":
+      return { label: "Critical", tone: "neg" };
+    default:
+      return { label: "Not evaluated", tone: "neutral" };
+  }
+}
+
+function asRecord<T>(value: unknown): T | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as T) : null;
 }
 
 interface AnomalyTableRow {
@@ -125,6 +191,33 @@ export default async function DataHealthPage() {
   const limitMb = stats?.neon_free_limit_mb ?? 1024;
   const sizePct = sizeMb !== null ? (sizeMb / limitMb) * 100 : 0;
   const reportArchive = await getReportArchive().catch(() => null);
+
+  // Phase 7 · ops_v1.0 digest (alert-health) and local backup metadata
+  const opsHealthRow = freshness.find((f) => f.dataset_key === "ops_health") ?? null;
+  const opsBackupRow = freshness.find((f) => f.dataset_key === "ops_backups") ?? null;
+  const opsDetails = asRecord<OpsHealthDetails>(opsHealthRow?.details_json);
+  const backupDetails = asRecord<OpsBackupDetails>(opsBackupRow?.details_json);
+  const opsMeta = opsSeverityMeta(opsDetails?.severity);
+  const opsIssues = Array.isArray(opsDetails?.issues) ? opsDetails!.issues! : [];
+  const telegramConfigured = opsDetails?.telegram_configured === true;
+  const opsBackupStatus = opsBackupRow?.status ?? "Unavailable";
+  const watchlistCount = stats?.watchlists ?? null;
+  const journalCount = stats?.journal_entries ?? null;
+  const opsMetrics = asRecord<Record<string, unknown>>(opsDetails?.metrics);
+  const backupAgeDays =
+    typeof opsMetrics?.backup_age_days === "number" ? opsMetrics.backup_age_days : null;
+  const latestEod = typeof opsMetrics?.latest_eod_session === "string" ? opsMetrics.latest_eod_session : null;
+  const expectedSession =
+    typeof opsMetrics?.expected_session === "string" ? opsMetrics.expected_session : null;
+  const opsIssueCount = opsDetails ? (opsDetails.issue_count ?? opsIssues.length) : 0;
+  const backupTone: "pos" | "warn" | "neg" | "neutral" =
+    opsBackupStatus.toLowerCase() === "current"
+      ? "pos"
+      : opsBackupStatus.toLowerCase() === "delayed"
+        ? "warn"
+        : opsBackupStatus.toLowerCase() === "update failed"
+          ? "neg"
+          : "neutral";
 
   return (
     <>
@@ -252,7 +345,11 @@ export default async function DataHealthPage() {
                             ? `${detailString(f.details_json, "quarters") ?? "—"} quarter(s) · ${detailString(f.details_json, "sectors") ?? "—"} sectors · ${detailString(f.details_json, "sectors_ranked") ?? "0"} ranked (≥${detailString(f.details_json, "min_reported_for_rank") ?? "2"} results) · formula ${detailString(f.details_json, "formula_version") ?? "fund_v1.0"}.`
                             : f.dataset_key === "corporate_events"
                               ? `${detailString(f.details_json, "upcoming_earnings") ?? "0"} upcoming expected earnings date(s) · next ${detailString(f.details_json, "next_earnings_date") ?? "—"} · ${detailString(f.details_json, "note") ?? "third-party estimates"}.`
-                              : f.warning_count > 0
+                              : f.dataset_key === "ops_health"
+                                ? `${detailString(f.details_json, "status_label") ?? "—"} at ${detailString(f.details_json, "checked_at") ? fmtDateTimeIST(detailString(f.details_json, "checked_at")) : "—"} · ${detailString(f.details_json, "issue_count") ?? "0"} open issue(s) · Telegram ${detailString(f.details_json, "telegram_configured") === "true" ? "configured" : "not configured"} · ops_v1.0 digest.`
+                                : f.dataset_key === "ops_backups"
+                                  ? `Local archive ${detailString(f.details_json, "file") ?? "—"} · ${detailString(f.details_json, "size_mb") ?? "—"} MB · ${detailString(f.details_json, "table_count") ?? "—"} tables · ${fmtNum(Number(detailString(f.details_json, "total_rows") ?? "NaN"), 0)} rows · latest ${detailString(f.details_json, "latest_backup_at") ? fmtDateTimeIST(detailString(f.details_json, "latest_backup_at")) : "—"}.`
+                                  : f.warning_count > 0
                           ? `${f.warning_count} unverified price-jump anomalies (see below).`
                           : f.dataset_key === "index_history"
                             ? "OHLC only; no P/E, P/B or yield."
@@ -774,6 +871,247 @@ export default async function DataHealthPage() {
           DuckDB on the Mac (never uploaded to Postgres); only compact study snapshots are stored
           here.
         </p>
+      </Panel>
+
+      {/* Phase 7 · Operations: ops_v1.0 alerts, backups & personal workspace */}
+      <Panel className="mb-5">
+        <PanelHeader
+          eyebrow="Operations · ops_v1.0"
+          title="Health alerts, backups & personal workspace"
+          subtitle={
+            <>
+              <code className="rounded bg-surface-muted px-1 text-[10.5px]">alphadesk alert-health</code>{" "}
+              re-checks every dataset status, failed or partial run, EOD session gap, new price anomaly,
+              database-size threshold and backup age, then pushes a Telegram digest only when the issue
+              fingerprint changes. This panel reads the last stored digest and backup metadata — nothing here
+              is live.
+            </>
+          }
+          right={
+            <>
+              <Badge tone={opsMeta.tone} dot>
+                Digest {opsMeta.label}
+              </Badge>
+              <Badge tone={telegramConfigured ? "brand" : "neutral"} dot>
+                Telegram {telegramConfigured ? "configured" : "not configured"}
+              </Badge>
+            </>
+          }
+        />
+
+        <div className="grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatTile
+            label="Latest digest"
+            value={opsDetails ? opsMeta.label : "Not run yet"}
+            tone={
+              opsMeta.tone === "pos"
+                ? "pos"
+                : opsMeta.tone === "neg"
+                  ? "neg"
+                  : opsMeta.tone === "warn"
+                    ? "warn"
+                    : "neutral"
+            }
+            sub={
+              opsDetails?.checked_at ? (
+                <>
+                  Checked {fmtDateTimeIST(opsDetails.checked_at)}
+                  {latestEod ? ` · latest EOD ${fmtDateIN(latestEod)}` : ""}
+                  {expectedSession ? ` (expected ${fmtDateIN(expectedSession)})` : ""}
+                </>
+              ) : (
+                <>
+                  Run <code className="rounded bg-surface-muted px-1 text-[10.5px]">alphadesk alert-health</code>{" "}
+                  after the evening sync.
+                </>
+              )
+            }
+          />
+          <StatTile
+            label="Open issues in digest"
+            value={opsDetails ? fmtNum(opsIssueCount, 0) : "—"}
+            tone={!opsDetails ? "neutral" : opsIssueCount > 0 ? (opsMeta.tone === "neg" ? "neg" : "warn") : "pos"}
+            sub="Warnings keep the digest row Delayed · critical issues set it to Update Failed."
+          />
+          <StatTile
+            label="Telegram health alerts"
+            value={telegramConfigured ? "On" : "Off"}
+            tone={telegramConfigured ? "brand" : "neutral"}
+            sub={
+              opsDetails?.last_alert_at ? (
+                <>
+                  Last alert {fmtDateTimeIST(opsDetails.last_alert_at)} · {opsDetails.last_alert_status ?? "—"}
+                  {opsDetails.last_alert_error ? ` · last error: ${opsDetails.last_alert_error}` : ""}
+                </>
+              ) : telegramConfigured ? (
+                "Configured; no alert has been sent yet. The first healthy run stores the baseline fingerprint."
+              ) : (
+                "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in engine/.env and run alphadesk test-telegram."
+              )
+            }
+          />
+          <StatTile
+            label="Latest local backup"
+            value={
+              backupDetails?.latest_backup_at
+                ? backupAgeDays !== null
+                  ? `${fmtNum(backupAgeDays, 1)} days old`
+                  : "Recorded"
+                : "None recorded"
+            }
+            tone={backupDetails?.latest_backup_at ? backupTone : "neutral"}
+            sub={
+              backupDetails?.file
+                ? `${backupDetails.file} · ${backupDetails.size_mb !== null && backupDetails.size_mb !== undefined ? `${fmtNum(backupDetails.size_mb, 2)} MB` : "size —"} · ${fmtNum(backupDetails.total_rows ?? null, 0)} rows`
+                : "No alphadesk backup has been recorded in ops_backups yet."
+            }
+          />
+        </div>
+
+        {opsIssues.length > 0 && (
+          <div className="border-t border-line px-5 py-4">
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-subtle">
+              Issues in the latest digest
+            </div>
+            <ul className="space-y-1.5">
+              {opsIssues.map((issue, idx) => (
+                <li
+                  key={`${issue.code ?? "issue"}-${idx}`}
+                  className="flex flex-wrap items-start gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2"
+                >
+                  <Badge tone={issue.severity === "critical" ? "neg" : "warn"} dot>
+                    {issue.severity === "critical" ? "Critical" : "Warning"}
+                  </Badge>
+                  <div className="min-w-0 flex-1 text-[12px] leading-relaxed">
+                    <span className="font-medium text-ink">{issue.title ?? issue.code ?? "Issue"}</span>
+                    {issue.detail && <span className="text-muted"> — {issue.detail}</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 border-t border-line lg:grid-cols-2">
+          <div className="px-5 py-4 lg:border-r lg:border-line">
+            <div className="flex flex-wrap items-center gap-2">
+              <DatabaseBackup className="h-4 w-4 text-brand" aria-hidden />
+              <h3 className="text-[13px] font-semibold text-ink">Local backup archive</h3>
+              <FreshnessBadge status={opsBackupStatus} />
+            </div>
+            {!backupDetails || !backupDetails.file ? (
+              <p className="mt-2 text-xs leading-relaxed text-muted">
+                No local backup has been recorded yet. From{" "}
+                <code className="rounded bg-surface-muted px-1 text-[11px]">engine/</code> run{" "}
+                <code className="rounded bg-surface-muted px-1 text-[11px]">.venv/bin/alphadesk backup</code>. The
+                gzipped JSONL archive is written to{" "}
+                <code className="rounded bg-surface-muted px-1 text-[11px]">data/backups/</code> on the Mac (gitignored,
+                never uploaded) and includes every table, including watchlists and journal entries.
+              </p>
+            ) : (
+              <>
+                <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12px]">
+                  <dt className="text-subtle">Archive</dt>
+                  <dd className="min-w-0 break-all font-mono text-[11.5px] text-ink">{backupDetails.file}</dd>
+                  <dt className="text-subtle">Created</dt>
+                  <dd className="text-ink">
+                    {backupDetails.latest_backup_at ? fmtDateTimeIST(backupDetails.latest_backup_at) : "—"}
+                    {backupAgeDays !== null ? ` · ${fmtNum(backupAgeDays, 1)} days ago` : ""}
+                  </dd>
+                  <dt className="text-subtle">Contents</dt>
+                  <dd className="tabular-nums text-ink">
+                    {backupDetails.size_mb !== null && backupDetails.size_mb !== undefined
+                      ? `${fmtNum(backupDetails.size_mb, 2)} MB`
+                      : "size —"}{" "}
+                    · {fmtNum(backupDetails.total_rows ?? null, 0)} rows · {fmtNum(backupDetails.table_count ?? null, 0)} tables
+                  </dd>
+                  <dt className="text-subtle">SHA-256</dt>
+                  <dd className="min-w-0 break-all font-mono text-[10.5px] text-muted" title={backupDetails.sha256 ?? undefined}>
+                    {backupDetails.sha256 ? `${backupDetails.sha256.slice(0, 32)}…` : "—"}
+                  </dd>
+                  <dt className="text-subtle">Retention</dt>
+                  <dd className="text-ink">
+                    Keep last {fmtNum(backupDetails.retention_keep ?? null, 0)} archives ·{" "}
+                    {backupDetails.kept_archives?.length ?? 0} present · remote sync{" "}
+                    {backupDetails.remote_sync ? "on" : "off"}
+                  </dd>
+                  <dt className="text-subtle">Restore</dt>
+                  <dd className="min-w-0 break-all font-mono text-[11px] text-ink">
+                    {backupDetails.restore_command ?? "—"}
+                  </dd>
+                </dl>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-subtle">
+                  The archive lives only on the Mac. Postgres stores just this metadata row; restoring
+                  replaces the database contents with the archive (integrity checked against the footer before
+                  a single row changes). Treat the archive as private — it contains your journal notes.
+                </p>
+              </>
+            )}
+          </div>
+
+          <div className="px-5 py-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Star className="h-4 w-4 text-brand" aria-hidden />
+              <h3 className="text-[13px] font-semibold text-ink">Personal workspace</h3>
+            </div>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+              Single-owner tables in the same database — no accounts, no sharing, no broker connection. Both are
+              included in every <code className="rounded bg-surface-muted px-1 text-[10.5px]">alphadesk backup</code>.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <StatTile
+                label="Watchlist symbols"
+                value={watchlistCount !== null ? fmtNum(watchlistCount, 0) : "—"}
+                tone={watchlistCount ? "brand" : "neutral"}
+                sub={
+                  <>
+                    <Link
+                      href="/watchlist"
+                      className="font-medium text-brand underline decoration-brand/30 underline-offset-2 hover:text-brand-strong"
+                    >
+                      Open Watchlist
+                    </Link>{" "}
+                    — star stocks, add a note.
+                  </>
+                }
+              />
+              <StatTile
+                label="Journal entries"
+                value={journalCount !== null ? fmtNum(journalCount, 0) : "—"}
+                tone={journalCount ? "brand" : "neutral"}
+                sub={
+                  <>
+                    <Link
+                      href="/journal"
+                      className="inline-flex items-center gap-1 font-medium text-brand underline decoration-brand/30 underline-offset-2 hover:text-brand-strong"
+                    >
+                      <BookOpen className="h-3 w-3" aria-hidden />
+                      Open Journal
+                    </Link>{" "}
+                    — optional manual trade log.
+                  </>
+                }
+              />
+            </div>
+            <p className="mt-3 text-[11px] leading-relaxed text-subtle">
+              The health digest stores only the counts of watchlist symbols and journal entries. Your notes stay in
+              Postgres and in local backups.
+            </p>
+          </div>
+        </div>
+
+        <div className="border-t border-line px-5 py-4">
+          <Callout tone="info" title="What triggers a Telegram alert">
+            Any dataset not Current, a failed or partial run in the last 24 hours, an EOD session gap after 19:00
+            IST, new unverified anomalies in the last 7 days, stale indicators/breadth/flows, database size above{" "}
+            <span className="font-medium text-ink">80% (warning) / 90% (critical)</span> of the 1 GB free Neon tier, or a
+            backup older than 8 days / missing. Duplicate fingerprints are skipped, and a cleared issue sends one
+            recovery message. Options:{" "}
+            <code className="rounded bg-surface-muted px-1 text-[10.5px]">--dry-run</code> (print, don&apos;t send or
+            store), <code className="rounded bg-surface-muted px-1 text-[10.5px]">--force</code> (send even if
+            unchanged), <code className="rounded bg-surface-muted px-1 text-[10.5px]">--no-telegram</code> (record only).
+          </Callout>
+        </div>
       </Panel>
 
       {/* Exceptions */}

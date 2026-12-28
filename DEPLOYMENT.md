@@ -1,30 +1,33 @@
 # AlphaDesk — Deployment & Scheduling Guide
 
-Phase 5 moves AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 adds the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon.
+Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + local backups), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers.
 
 | Piece | Where it runs | Free tier | Role |
 |---|---|---|---|
 | Postgres | **Neon** (`dry-surf-96033740`, Postgres 18.7) | 1 GB storage | Single shared database for the engine and the web app |
-| Source + scheduler | **GitHub** + **GitHub Actions** | 2,000 min/month private (unlimited public) | Version control + runs the three report editions on time |
-| Web app | **Vercel** (Next.js 15) — Cloudflare Pages optional | Hobby plan | Serves the dashboard, market data studies, reports archive/reader and JSON APIs |
+| Source + scheduler | **GitHub** (`srinfinityvlogs/AlphaDesk`) + **GitHub Actions** | 2,000 min/month private (unlimited public) | Version control + runs the three report editions on time |
+| Web app | **Vercel** (Next.js 15) — Cloudflare Pages optional | Hobby plan | Serves the dashboard, market data studies, reports archive/reader, watchlist/journal, ops panel and JSON APIs; optional PIN gate |
 | Report writer | **`alphadesk generate-report`** in Actions | — | Deterministic Python engine; writes immutable rows to Neon |
-| NSE EOD ingestion | **Your Mac** (`launchd`) | — | NSE blocks datacenter IPs, so daily NSE fetches must come from a residential connection |
+| NSE EOD ingestion | **Your Mac** (cron / `launchd`) | — | NSE blocks datacenter IPs, so daily NSE fetches must come from a residential connection |
 | Phase 6 archive & studies | **Your Mac** (manual / local schedule) | — | 130.9 MB ZSTD Parquet archive is local-only; `run-studies` writes compact snapshots to Neon `research_studies` / `theme_baskets` |
+| Phase 7 ops | **Your Mac** (cron) | — | `alphadesk alert-health` (Telegram digest on new/changed issues), `alphadesk backup` (local gzip JSONL archives, last 7 kept) |
 
 ```
- Mac (launchd ~19:00 IST)                    GitHub Actions (UTC cron)                     Vercel
- ─────────────────────────                   ─────────────────────────                     ──────
- alphadesk daily        ──►  Neon Postgres  ◄── alphadesk generate-report ──►  Neon  ──►  Next.js web
- alphadesk sync-flows   ──►  (one database)      08:30 / 16:15 / 20:00 IST               / /reports / /market-data / /api/*
- alphadesk backfill-history → local Parquet       (also fetches Yahoo + RSS)
- alphadesk run-studies  ──►  Neon research_studies snapshots
+ Mac (cron ~19:30–19:50 IST)                 GitHub Actions (UTC cron)                     Vercel
+ ───────────────────────────                 ─────────────────────────                     ──────
+ alphadesk daily          ──►  Neon Postgres ◄── alphadesk generate-report ──►  Neon  ──►  Next.js web
+ alphadesk sync-flows     ──►  (one database)     08:30 / 16:15 / 20:00 IST               / /reports / /market-data / /watchlist / /journal /api/*
+ alphadesk alert-health   ──►  Telegram (new/changed issues only)
+ alphadesk backup         ──►  data/backups/*.jsonl.gz (local, git-ignored)
+ alphadesk backfill-history → local Parquet
+ alphadesk run-studies    ──►  Neon research_studies snapshots
 ```
 
 The reports only **read** Neon plus public Yahoo Finance / RSS. They therefore work from GitHub
 Actions even when the Mac is asleep — and if today's NSE EOD was not ingested yet, the edition
 honestly shows those inputs as `Pending Update` instead of inventing them. Phase 6 studies are
 computed **on the Mac** (the Parquet archive is not in Git or Actions); the web app reads only the
-persisted Neon snapshots.
+persisted Neon snapshots. Phase 7 health alerts and backups also run **on the Mac** (see §3B).
 
 ---
 
@@ -32,41 +35,44 @@ persisted Neon snapshots.
 
 | Path | Purpose |
 |---|---|
-| `.github/workflows/reports.yml` | Scheduled report generation (3 weekday crons + manual dispatch). **Only workflow** — Phase 6 archive/studies are local-Mac only |
-| `.env.example` | Every environment variable with notes |
+| `.github/workflows/reports.yml` | Scheduled report generation (3 weekday crons + manual dispatch). **Only workflow** — Phase 6 archive/studies and Phase 7 ops are local-Mac only |
+| `.env.example` | Every environment variable with notes (incl. `APP_ACCESS_PIN` and Telegram health alerts) |
 | `engine/pyproject.toml` | Engine package installed in Actions with `pip install -e ./engine` |
 | `engine/alphadesk/research/` | Phase 6 `study_v1.0` archive builder (`backfill-history`) + DuckDB 2.0.1 study runner (`run-studies`) |
-| `web/` | Next.js 15 App Router app, deployed as-is on Vercel |
+| `engine/alphadesk/ops/` | Phase 7 `ops_v1.0`: `health.py` (health checks, Telegram digest, alert dedupe, `test-telegram`) and `backup.py` (portable gzip JSONL backup + restore) |
+| `web/` | Next.js 15.5.31 App Router app, deployed as-is on Vercel; `src/middleware.ts` holds the optional PIN gate, `next.config.ts` the security headers |
 | `data/parquet/` | Local 20Y ZSTD Parquet archive (130.9 MB: 33 index histories + 2,659 active stocks + manifest) — git-ignored, **not deployed** |
-| `.gitignore` | Excludes `.env`, `.env.local`, `engine/.venv`, `web/node_modules`, `web/.next`, `data/raw`, **`data/parquet`**, logs |
+| `data/backups/` | Local Phase 7 backup archives (`alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`) — git-ignored, **not deployed**, not in Git |
+| `.gitignore` | Excludes `.env`, `.env.local`, `engine/.venv`, `web/node_modules`, `web/.next`, `data/raw`, **`data/parquet`**, **`data/backups`**, logs, `*.db` |
 
-**Never commit** `.env` (root) or `web/.env.local`. Only `.env.example` belongs in Git.
+**Never commit** `.env` (root) or `web/.env.local`. Only `.env.example` belongs in Git. Backup archives under `data/backups/` are full logical snapshots (gzip, **not encrypted**) — never commit or share them.
 
 ---
 
 ## 2. One-time setup
 
-### 2.1 Put the code on GitHub
+### 2.1 Code on GitHub
 
-The project is not a git repository yet. From the project root:
+The repository already exists: **`https://github.com/srinfinityvlogs/AlphaDesk.git`**, branch `main`. It is currently **public** (checked 2026-12-28) — that is fine because only code is in Git: `.env`, `web/.env.local`, `data/parquet/`, `data/backups/`, `data/raw/` and `.venv` are all git-ignored, and live data stays in Neon. Public repos also get unlimited GitHub Actions minutes. If you prefer the code private, switch it in **Settings → General → Danger Zone → Change repository visibility**, and remember private repos get 2,000 Actions minutes/month on the free plan. After Phase 7 is committed and pushed, a normal update is:
 
 ```bash
 cd "/Users/travelandfood/Desktop/Alpha Project"
-git init -b main
+git status                 # confirm .env / web/.env.local / data/backups are NOT staged
 git add -A
-git status                 # confirm .env / web/.env.local / .venv / node_modules are NOT staged
-git commit -m "AlphaDesk Phase 6: automated reports + market data studies"
+git commit -m "AlphaDesk Phase 7: watchlist, journal, ops, security"
+git push origin main
 ```
 
-Create an **empty private repository** on GitHub (no README, no .gitignore), then:
+For a fresh clone on another machine (or disaster recovery):
 
 ```bash
-git remote add origin https://github.com/<you>/alphadesk.git
-git push -u origin main
+git clone https://github.com/srinfinityvlogs/AlphaDesk.git "Alpha Project"
+cd "Alpha Project"
+cp .env.example .env                 # then fill DATABASE_URL (+ optional tokens)
+cp .env.example web/.env.local       # then fill DATABASE_URL (+ optional APP_ACCESS_PIN)
 ```
 
-> Check `git status` before committing: if `.env` or `web/.env.local` ever appears, stop and fix
-> `.gitignore`.
+> Check `git status` before every commit: if `.env`, `web/.env.local` or `data/backups/` ever appears, stop and fix `.gitignore`.
 
 ### 2.2 GitHub repository secrets and variables
 
@@ -75,13 +81,13 @@ In the GitHub repo: **Settings → Secrets and variables → Actions**.
 | Kind | Name | Required | Value |
 |---|---|---|---|
 | Secret | `DATABASE_URL` | Yes | Neon connection string (`postgresql://...neondb?sslmode=require`) |
-| Secret | `TELEGRAM_BOT_TOKEN` | No | From `@BotFather` — enables report pushes |
+| Secret | `TELEGRAM_BOT_TOKEN` | No | From `@BotFather` — enables report pushes (and health alerts if you ever run the engine in Actions) |
 | Secret | `TELEGRAM_CHAT_ID` | No | Your chat id (see §6) |
 | Secret | `UPSTOX_ANALYTICS_TOKEN` | No | Optional — `sync-flows` runs locally on the Mac, where the token is already in `.env`; only add to Actions if you ever trigger flows sync from the cloud |
-| Variable | `APP_BASE_URL` | No | Public web URL, e.g. `https://alphadesk.vercel.app` (used for Telegram links) |
+| Variable | `APP_BASE_URL` | No | Public web URL, e.g. `https://alphadesk.vercel.app` (used for Telegram links in reports and health digests) |
 
 `DATABASE_URL` is the same string as in your local root `.env`. The workflow fails fast with a
-clear message if it is missing.
+clear message if it is missing. (`APP_ACCESS_PIN` is a **Vercel** env var for the web app — it is not needed in Actions.)
 
 ### 2.3 Check the workflow
 
@@ -109,7 +115,7 @@ Telegram secrets are configured.
 
 ### 2.4 Deploy the web app on Vercel (recommended)
 
-1. **vercel.com → Add New → Project → Import** your GitHub repo.
+1. **vercel.com → Add New → Project → Import** `srinfinityvlogs/AlphaDesk`.
 2. Configure:
    - **Root Directory**: `web`
    - **Framework Preset**: Next.js (auto-detected)
@@ -118,6 +124,7 @@ Telegram secrets are configured.
    - **Node.js Version**: 20.x or 22.x
 3. **Environment Variables** (Production + Preview):
    - `DATABASE_URL` = the same Neon connection string.
+   - `APP_ACCESS_PIN` *(optional)* = a long private passcode. **If unset, the access gate is completely off** (the site is public to anyone with the URL). Set it before sharing the URL, then **redeploy** so the new env var is picked up. Changing or removing the PIN invalidates existing session cookies.
 4. **Deploy**. Vercel gives you a URL such as `https://alphadesk.vercel.app`.
 5. Optionally set the GitHub variable `APP_BASE_URL` to that URL and redeploy if you change it.
 6. Optional: **Settings → Domains** to attach a custom domain.
@@ -125,17 +132,32 @@ Telegram secrets are configured.
 > **Next.js version floor:** keep `web/package.json` on **`next` ≥ `15.5.31`** (the latest 15.5 backport).
 > Vercel blocks deploys of Next.js versions affected by CVE-2025-66478 at the deploy gate (“Vulnerable
 > version of Next.js detected”); the repo was moved from `15.5.0` to `15.5.31` on 2026-12-28. `sharp`
-> is resolved via `npm audit fix` at `0.35.6`; the only remaining `npm audit` note is Next's internal
-> build-time `postcss@8.4.31`, which would need the Next.js 16 major upgrade to clear.
+> is at `0.35.6`. `web/package.json` carries `overrides.next.postcss: ^8.5.23`, and the Phase 7 lockfile
+> regeneration deduped `postcss@8.5.35` under Next — **`npm audit` reports 0 vulnerabilities** (do not run
+> `npm audit fix --force`, which would jump to Next 16).
 
 Notes:
-- All data pages (`/`, `/reports`, `/reports/[id]`, `/data-health`, APIs …) are dynamic
-  (`export const dynamic = "force-dynamic"`) and read Neon per request, so new report editions
-  appear immediately without a rebuild.
+- All data pages (`/`, `/reports`, `/reports/[id]`, `/watchlist`, `/journal`, `/data-health`, APIs …) are dynamic
+  (`export const dynamic = "force-dynamic"`) and read Neon per request, so new report editions and
+  watchlist/journal changes appear immediately without a rebuild.
 - `pg` is kept external in `next.config.ts` (`serverExternalPackages: ["pg"]`) — do not remove
   that or TCP connections to Neon can break in the bundle.
 - Serverless function regions: pick the Vercel region closest to your Neon project region (shown
   in the Neon console) for the lowest latency.
+- **Security headers** come from `web/next.config.ts`: `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`
+  (camera/microphone/geolocation/payment/usb off), `Cross-Origin-Opener-Policy: same-origin`, a
+  Content-Security-Policy (`default-src 'self'`, `frame-ancestors 'none'`, inline styles/scripts
+  allowed for Tailwind/Next hydration, no third-party origins) and HSTS **only on Vercel**
+  (`VERCEL === "1"`). `X-Powered-By` is disabled.
+- **Access gate (`APP_ACCESS_PIN`)** runs in `web/src/middleware.ts`. When set, pages redirect to
+  `/login?next=…`, APIs return `401 {"error":"AlphaDesk is locked. Unlock at /login first."}`, and a
+  valid login sets the `alphadesk_access` HttpOnly cookie (HMAC-SHA256, 30 days, SameSite=Lax,
+  Secure on HTTPS). `/login`, `/api/auth/login`, `/api/auth/logout`, static assets and `/_next/*`
+  stay public. The footer shows a **Lock app** button only when the gate is enabled. Set the same
+  `APP_ACCESS_PIN` in `web/.env.local` if you want the gate locally too. Note that `/methodology` is
+  the one page prerendered at build time, so its footer Lock button reflects whether `APP_ACCESS_PIN`
+  was present at build time — changing the PIN requires a redeploy, which rebuilds it anyway.
 
 #### Cloudflare alternative (optional)
 
@@ -148,24 +170,27 @@ npx opennextjs-cloudflare build
 npx opennextjs-cloudflare deploy
 ```
 
-Add a `wrangler.jsonc` with `nodejs_compat` compatibility flag, set `DATABASE_URL` as a Worker
-secret, and keep the `pg` package external. The Next.js 15 + `pg` stack is exercised daily on
-Vercel; treat Cloudflare as an alternate host you maintain yourself. GitHub Actions + Neon stay the
-same either way.
+Add a `wrangler.jsonc` with `nodejs_compat` compatibility flag, set `DATABASE_URL` (and optionally
+`APP_ACCESS_PIN`) as a Worker secret, and keep the `pg` package external. The Next.js 15 + `pg`
+stack is exercised daily on Vercel; treat Cloudflare as an alternate host you maintain yourself.
+GitHub Actions + Neon stay the same either way.
 
 ### 2.5 Set `web/.env.local` locally (development)
 
 ```bash
 cd web
-cp .env.example .env.local   # if present, otherwise create it
-# set DATABASE_URL=<same Neon string>
+printf 'DATABASE_URL=%s\n' "<same Neon string>" > .env.local
+chmod 600 .env.local
+# optional: add APP_ACCESS_PIN=<same passcode as Vercel> to test the gate locally
 ```
 
 Run locally with `npm run dev` or `npm run build && npm run start -- -p 3100`.
+With `APP_ACCESS_PIN` unset, local `http://localhost:3100` is open and `/login` shows an honest
+“Access gate is off” explainer.
 
 ---
 
-## 3. Local Mac: NSE ingestion before the 20:00 final
+## 3. Local Mac: NSE ingestion, health alerts & backups
 
 NSE's Akamai edge returns 403 to cloud/datacenter IPs, so **NSE EOD data must be ingested from
 your Mac** (or any residential connection). The reports do not fail when it's missing — the
@@ -174,22 +199,59 @@ becomes `Final Edition — Inputs Pending` with the missing items listed — but
 `Final Verified` edition the EOD should already be in Neon before 20:00 IST.
 
 The repository ships a `launchd` template that runs `alphadesk daily` at **19:00 local time**
-Monday–Friday (see README “Automatic (macOS launchd)”). Add flows to the same evening so
-FII/DII and NSDL FPI are fresh before the final:
+Monday–Friday (see README “Automatic (macOS launchd)”). **Cron** is the recommended way to run
+the full Phase 5 + Phase 7 evening chain (it covers `sync-flows`, `alert-health` and `backup`,
+which are not in the shipped `launchd` template):
 
 ```cron
-# crontab -e  (macOS timezone must be Asia/Kolkata)
+# crontab -e   (macOS timezone must be Asia/Kolkata — check: date; System Settings → General → Date & Time)
+# --- AlphaDesk local runs (Phases 5 & 7) ---
 30 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk daily >> ../data/daily_cron.log 2>&1
 45 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk sync-flows >> ../data/flows_cron.log 2>&1
+50 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk alert-health >> ../data/health_cron.log 2>&1
+
+# --- weekly backup (Saturday 10:00 IST) ---
+0 10 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backup >> ../data/backup_cron.log 2>&1
+
+# --- optional Phase 6 weekly refresh (Saturday 11:00 IST; can take a while) ---
+0 11 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backfill-history >> ../data/history_cron.log 2>&1 && .venv/bin/alphadesk run-studies >> ../data/studies_cron.log 2>&1
 ```
 
-(If you prefer `launchd`, duplicate the existing plist with a second `StartCalendarInterval` at
-19:45 running `sync-flows`.) `daily` is safe to run earlier too: it defers today's session until
-after the NSE publish window and catches up missed evenings with its 7-day lookback.
+What each line does and why the order matters:
 
-Optional belt-and-braces: add a local 19:50 IST `alphadesk generate-report --type final` — the
-20:00 GitHub Action will then simply return `NO_CHANGE` if nothing changed, or create revision 2
-if flows arrived between the two runs.
+| IST | Days | Command | Notes |
+|---|---|---|---|
+| 19:30 | Mon–Fri | `alphadesk daily` | NSE EOD + delivery + index snapshot + recompute (`ind_v1.1`, breadth, sectors, fundamentals). Holiday-gated; 7-day catch-up lookback. |
+| 19:45 | Mon–Fri | `alphadesk sync-flows` | NSE FII/DII latest session + Upstox `NSE_CASH` + new NSDL FPI fortnight + `flow_v1.0`. Must finish before `alert-health` checks flows freshness. |
+| 19:50 | Mon–Fri | `alphadesk alert-health` | `ops_v1.0` health checks → Telegram digest **only when issues are new/changed** (see §3B). Logs to `data/health_cron.log`; state in `dataset_freshness.ops_health`. |
+| 10:00 | Sat | `alphadesk backup` | Writes `data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`, prunes to the last 7, logs `backup` run + `ops_backups` freshness (see §3B). |
+| 11:00 | Sat (optional) | `backfill-history` && `run-studies` | Local-only Phase 6 refresh; can take a while when fetching new sessions for 2,659 symbols. Remove this line too when local runs are no longer needed. |
+
+Notes:
+
+- **Install the lines** with `crontab -e` (or `crontab -l > /tmp/cron.txt`, edit, `crontab /tmp/cron.txt`). `crontab -l` prints the active entries. `cron` needs Full Disk Access / permission to read the project folder on recent macOS (“cron would like to access files…”); grant it once, or run a quick manual test: `cd engine && .venv/bin/alphadesk alert-health --dry-run`.
+- **If you use the `launchd` template instead**, it runs only `daily`. Either add the cron lines for the rest (duplicating `daily` is harmless but remove one) or duplicate the plist with additional `StartCalendarInterval` entries for `sync-flows`, `alert-health` and `backup`.
+- `daily` is safe to run earlier too: it defers today's session until after the NSE publish window and catches up missed evenings with its 7-day lookback.
+- Optional belt-and-braces: add a local 19:55 IST `alphadesk generate-report --type final` — the 20:00 GitHub Action will then simply return `NO_CHANGE` if nothing changed, or create revision 2 if flows arrived between the two runs.
+- If `sync-flows` sometimes takes longer than 5 minutes on an NSDL fortnight release, run `alert-health` at `55 19` instead of `50 19` (it will simply report anything stale until the next run).
+
+> ### ⚠️ Remove these cron entries when local Mac runs are no longer needed
+>
+> These entries keep running every weekday/weekend for as long as they are in your crontab — writing to Neon, sending Telegram messages and creating backup archives on the Mac. **When you no longer need local-Mac runs** (for example you move ingestion to another machine, pause the project, or stop paying attention to it), remove them:
+>
+> ```bash
+> crontab -e        # delete the AlphaDesk lines (or run: crontab -l | grep -v 'alphadesk' | crontab -)
+> crontab -l        # confirm no alphadesk lines remain
+> ```
+>
+> If you also loaded the Phase 1 `launchd` job, unload and delete it:
+>
+> ```bash
+> launchctl bootout gui/$(id -u)/com.alphadesk.eod 2>/dev/null || launchctl unload ~/Library/LaunchAgents/com.alphadesk.eod.plist
+> rm -f ~/Library/LaunchAgents/com.alphadesk.eod.plist
+> ```
+>
+> Nothing else in AlphaDesk depends on the Mac once these are removed: GitHub Actions keeps running the three report editions, the Vercel site keeps serving whatever is already in Neon, and only the NSE EOD/flows refresh, NSE-dependent studies and health alerts stop. (GitHub Actions is scheduled in `.github/workflows/reports.yml` and is *not* run from the Mac.)
 
 ---
 
@@ -230,11 +292,67 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
   a custom theme removes its snapshot on the next run (or immediately via `DELETE /api/research/themes/[slug]`).
 - A failed run marks `research_studies` **Update Failed** without erasing existing snapshots.
 - There is **no Phase 6 GitHub Actions workflow** (the archive is local-only). To refresh the
-  studies you must run these commands on the Mac; if you want a cadence, add a weekly/monthly
-  `launchd`/cron entry of your own (e.g. Saturday 10:00: `backfill-history && run-studies`).
+  studies you must run these commands on the Mac; if you want a cadence, add the optional Saturday
+  cron line from §3 (and remove it with the other lines when local runs are no longer needed).
   (`backfill-history` can take a while when fetching new sessions for 2,659 symbols.)
 - **Vercel/Neon do not need DuckDB, pyarrow or the Parquet files** — the Next.js app only reads the
   JSON snapshots in Postgres. `.venv` on the Mac already has `duckdb 2.0.1` and `pyarrow`.
+
+---
+
+## 3B. Phase 7 ops on the Mac: Telegram health alerts & backups
+
+Everything in this section is local-Mac only and uses the same root `.env` (engine). State is stored in Neon under `dataset_freshness` keys **`ops_health`** and **`ops_backups`** (source `522 ALPHADESK_OPS`), and the `/data-health` **Operations** panel reads those two rows.
+
+### Health alerts — `alphadesk alert-health`
+
+```bash
+cd "/Users/travelandfood/Desktop/Alpha Project/engine"
+.venv/bin/alphadesk alert-health --dry-run        # evaluate + print the digest/JSON; no state written, no Telegram
+.venv/bin/alphadesk alert-health                  # evaluate, save state, send Telegram only if issues are new/changed
+.venv/bin/alphadesk alert-health --force          # send even when the issue fingerprint is unchanged
+.venv/bin/alphadesk alert-health --no-telegram    # evaluate + save state, never call Telegram
+.venv/bin/alphadesk test-telegram                 # one-off "Telegram works" message to verify bot/chat
+.venv/bin/alphadesk test-telegram --message "hi"  # custom test message
+```
+
+What it checks (`ops_v1.0`, all thresholds in `OpsConfig`):
+
+1. **Freshness statuses** — `Update Failed` (critical) and `Pending Update` / `Delayed` / `Unavailable` (warning) on every tracked dataset except `ops_*`.
+2. **EOD session gap** — after `eod_expected_after_ist` (19:00 IST) on a trading day the latest expected NSE session (from `market_calendar`) must be present in `daily_prices`; missing → critical (`eod_missing`). Also warns when indicators, breadth or FII/DII cash lag the latest EOD session.
+3. **Failed/partial runs** — `FAILED` and `PARTIAL`/`MISSING_SOURCE` rows in `ingestion_runs` within the last 24 h (`failed_run_lookback_hours`).
+4. **New anomalies** — unverified `corporate_actions` price jumps (`ANOMALY_REVIEW`) created in the last 7 days (the 18 long-standing active anomalies are counted and listed on `/data-health`, not re-alerted).
+5. **DB size** — against the 1,024 MB Neon free limit: warning at 80% (`db_alert_pct`), critical at 90% (`db_critical_pct`). Not a hard ceiling — the engine never deletes data to stay under it.
+6. **Backup age** — missing `ops_backups` record or last backup older than `backup_max_age_days` (8 days) → warning. (Run `backup` at least weekly so this stays quiet.)
+7. **Personal counts** — watchlist symbols and journal entries (informational only).
+
+How sending works:
+
+- The digest is plain text (`< 3,500` chars, trimmed with a truncation note), includes the overall severity (`OK` / `WARNING` / `CRITICAL`), issue titles/details and an optional link from `APP_BASE_URL` (omitted when unset).
+- **Dedupe by fingerprint:** a SHA-256 over the sorted issue list (code + severity + detail). If the fingerprint equals `ops_health.last_alert_fingerprint`, nothing is sent (the run only refreshes `checked_at`/metrics). A **new or changed** issue list sends a message.
+- **Recovery message:** when a previous run alerted (fingerprint recorded) and the new evaluation is clean `OK`, one recovery/“all clear” message is sent, then dedupe applies.
+- **Delivery failure:** if Telegram returns an error, `ops_health.last_alert_error` is set and the fingerprint is *not* marked as delivered, so the next run retries. A Telegram failure never changes the health severity of the data.
+- **Run log:** every non-dry-run writes a `health_alert` row in `ingestion_runs` under source `522 ALPHADESK_OPS`; `--dry-run` writes nothing.
+- **Not configured:** if `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` are missing (and `ops.telegram_enabled` is off), the check still runs and saves state (`telegram_configured: false`), it just cannot send.
+- `alert-health` **does not** run during page render; `/data-health` shows the last stored result.
+
+### Backups & restore — `alphadesk backup` / `alphadesk restore`
+
+```bash
+cd "/Users/travelandfood/Desktop/Alpha Project/engine"
+.venv/bin/alphadesk backup                         # data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz, keep last 7
+.venv/bin/alphadesk backup --keep 14               # override retention for this run
+.venv/bin/alphadesk backup --out /path/to/dir      # different output directory
+.venv/bin/alphadesk backup --tables stocks,sectors # subset of tables (diagnostics only)
+.venv/bin/alphadesk restore ../data/backups/<file>.jsonl.gz --replace --yes
+```
+
+- **Format:** a single gzip JSON Lines file (`alphadesk-jsonl-v1`) — header with table/column order; one `{"t":"<table>","r":[...]}` line per row in foreign-key-safe order; footer with per-table row counts, total rows, SHA-256 and byte size. It is a **logical snapshot**, independent of the local PostgreSQL client version (local `pg_dump` v17 cannot dump Neon Postgres 18.7; this replaced it).
+- **What it covers:** every table in `public` (26 at time of writing, including `watchlists` and `journal_entries`), read in one consistent pass. **Not included:** the `neon_auth` schema, roles/grants, sequences (restore resets Postgres serial sequences), and anything outside the public schema.
+- **Retention:** keeps the newest `backup_keep` (7) archives in `data/backups/` and deletes older `alphadesk-backup-*.jsonl.gz` files it manages (only in the chosen `--out` directory).
+- **State:** logs a `backup` row in `ingestion_runs` and updates `ops_backups` freshness (`Current` on success; `Update Failed` on failure) with file name, size, total rows, table count, per-table row counts, SHA-256 and the restore command.
+- **Restore:** validates the header, opens one transaction, and inserts rows with `ON CONFLICT DO NOTHING` (additive) or, with `--replace`, deletes rows from the archive's tables in child-first order first — then resets sequences. `--yes` is required to actually write (it refuses to run without it); without `--replace` it merges into existing data. **Restore has been exercised on SQLite in the test suite only — never run it against live Neon.** To restore a real loss, prefer creating a fresh Neon branch/database, restoring there, and repointing `DATABASE_URL`.
+- **Local-only and unencrypted:** archives stay on the Mac under `data/backups/` (git-ignored), no off-site sync (`remote_sync: off` in `ops_backups`). Copy them to your own encrypted storage if the Mac's disk alone is not enough; treat the file as sensitive — it contains the full database (prices, reports, your journal notes). A backup with a lost or stale state is a warning, not an error: run `alphadesk backup` manually.
 
 ---
 
@@ -246,11 +364,12 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 | `APP_NAME` | Engine | No | Default `AlphaDesk` |
 | `APP_TIMEZONE` | Engine | No | `Asia/Kolkata` |
 | `UPSTOX_ANALYTICS_TOKEN` | Optional flows | No | Enables the `NSE_CASH` segment in `sync-flows`; **already configured in local `.env`** (live: 60 rows, 30 sessions). Not in `web/.env.local` |
-| `TELEGRAM_BOT_TOKEN` | Optional reports | No | Needs both Telegram values to send |
-| `TELEGRAM_CHAT_ID` | Optional reports | No | See §6 |
-| `APP_BASE_URL` | Optional reports | No | Public web URL for Telegram links |
-| `DATA_DIR` | Engine | No | Default `data` |
+| `TELEGRAM_BOT_TOKEN` | Optional reports + health alerts | No | Needs both Telegram values to send. Configured in root `.env` (and Actions) |
+| `TELEGRAM_CHAT_ID` | Optional reports + health alerts | No | See §6 |
+| `APP_BASE_URL` | Optional reports + health alerts | No | Public web URL for links inside Telegram messages |
+| `DATA_DIR` | Engine | No | Default `data` (backups go to `<DATA_DIR>/backups/` by default) |
 | `INITIAL_BACKFILL_MONTHS` | Engine | No | Default `18` |
+| **`APP_ACCESS_PIN`** | **Web only** | **No** | **Optional single-PIN access gate. Gate is OFF when unset. Set the same value in Vercel (then redeploy) and optionally `web/.env.local`. Changing it logs everyone out. Keep it long and private — it is the only thing protecting the site if the Vercel URL leaks** |
 
 Local files: root `.env` (engine) and `web/.env.local` (web). Hosted: GitHub Actions secrets
 (engine) and Vercel env vars (web).
@@ -311,7 +430,7 @@ freshness shows `upstox_configured: true`, `upstox_rows: 60`, `primary_segment: 
 
 ---
 
-## 6. Optional Telegram push
+## 6. Telegram push (report editions & health alerts)
 
 1. In Telegram, message `@BotFather` → `/newbot` → copy the token.
 2. Send any message to your new bot (or add it to a group).
@@ -320,10 +439,10 @@ freshness shows `upstox_configured: true`, `upstox_rows: 60`, `primary_segment: 
    curl -s "https://api.telegram.org/bot<TOKEN>/getUpdates" | python3 -m json.tool | grep '"id"'
    ```
    Use the `chat.id` value (group ids are negative).
-4. Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as GitHub Actions secrets (and optionally to
-   root `.env` for local runs).
-5. Push happens **only when a new revision is created** by `generate-report`. A `NO_CHANGE`
-   regeneration sends nothing. Pass `--no-telegram` locally to suppress it.
+4. Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as GitHub Actions secrets, and in root `.env` for local runs.
+5. **Reports:** push happens **only when a new revision is created** by `generate-report`. A `NO_CHANGE` regeneration sends nothing. Pass `--no-telegram` locally to suppress it.
+6. **Health alerts (Phase 7):** `alphadesk alert-health` sends the ops digest from the Mac using the same bot/chat in root `.env` (see §3B). Verify with `.venv/bin/alphadesk test-telegram`; preview without sending via `alphadesk alert-health --dry-run`. Duplicate issue fingerprints are not re-sent; clearing an alerted issue sends one recovery message. Re-running `alert-health` immediately after a send is a no-op unless something changed.
+7. Optional: set `APP_BASE_URL` (local `.env` and GitHub variable) so messages link to the site. Messages are plain text (no Markdown parse mode), so characters like `_` or `*` in the text are not formatted.
 
 ---
 
@@ -334,21 +453,26 @@ freshness shows `upstox_configured: true`, `upstox_rows: 60`, `primary_segment: 
 curl -s https://<your-app>/api/reports | head -c 400
 curl -s "https://<your-app>/api/reports?type=FINAL" | head -c 400
 curl -s https://<your-app>/api/reports/<report_id> | head -c 400
+curl -s https://<your-app>/api/watchlist | head -c 400
+curl -s https://<your-app>/api/journal | head -c 400
 ```
 
 - [ ] `/` shows the “Latest editions” panel with 4 cards and links to readers.
 - [ ] `/reports` shows masthead, hero edition, recent cards, filter chips and the archive list.
 - [ ] `/reports/<id>` renders all 10 sections, White/Black toggle, A−/A+, Print / PDF.
-- [ ] `/data-health` shows the reports dataset and the “Report editions & missing inputs” panel.
+- [ ] `/data-health` shows the reports dataset, the “Report editions & missing inputs” panel and the **Operations · ops_v1.0** panel (digest status, Telegram configured, backup file/age/size/SHA-256, restore command, watchlist/journal counts).
 - [ ] `/methodology` shows the `report_v1.0` badge and rules table.
 - [ ] `/market-data` loads all four tabs (Data Points, Multibaggers, Comebacks, Themes) from the persisted snapshots and shows the `research_studies` freshness badge + survivorship callout.
-- [ ] `/data-sources` lists 22 sources (including `YAHOO_FINANCE_HISTORY`, `ALPHADESK_RESEARCH_ENGINE`); `/data-health` shows the archive & studies panel (6,948,878 archive rows, DuckDB 2.0.1, 18 stored snapshots, 6 themes).
+- [ ] `/data-sources` lists **23** sources (including `YAHOO_FINANCE_HISTORY`, `ALPHADESK_RESEARCH_ENGINE`, `ALPHADESK_OPS`); `/data-health` shows the archive & studies panel (6,948,878 archive rows, DuckDB 2.0.1, 18 stored snapshots, 6 themes) and a **17-row** freshness matrix (`ops_health`, `ops_backups` included).
 - [ ] Custom theme round-trip: save a custom basket on `/market-data?tab=themes` → shows Pending Update → run `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` on the Mac → snapshot computed → delete it → gone.
+- [ ] **Watchlist:** `/watchlist` empty state → add a symbol + note → appears with latest stored EOD close and indicator → duplicate add is a no-op notice → inline note saved → star on `/stocks?symbol=…` toggles to “In watchlist” and persists after reload → “Log a trade” opens `/journal?symbol=…&new=1`.
+- [ ] **Journal (optional):** `/journal` → create an open LONG → P&L marked at latest stored EOD close (labelled unrealized) → close it with exit date/price → realized P&L, return %, R-multiple and planned R:R appear → filters `All` / `Open` / `Closed` and symbol search → edit → delete.
+- [ ] **Phase 7 ops live check:** `cd engine && .venv/bin/alphadesk alert-health --dry-run` prints `OK` with no sends; `test-telegram` arrives in your chat; `ls -lh ../data/backups/` shows the latest `.jsonl.gz`; `/data-health` Operations panel agrees.
+- [ ] **Access gate (if `APP_ACCESS_PIN` set):** logged-out browser is redirected to `/login`; wrong PIN shows “Incorrect PIN.”; correct PIN lands on the page you asked for; API without cookie returns `401`; footer shows **Lock app** and it returns you to `/login`. With `APP_ACCESS_PIN` unset, `/login` says the gate is off and everything is open.
 - [ ] `/flows` cash tab offers the segment selector (`CASH_PROVISIONAL` 1 session vs `NSE_CASH` 30 sessions) and never blends them.
 - [ ] Actions run from §2.3 completes and a new row appears in `/reports`.
 - [ ] Re-running the same edition returns `NO_CHANGE`.
-- [ ] On a weekday after ~19:00 IST, the 20:00 final is `Final Verified` (if the Mac ingested EOD
-      and flows); otherwise it is `Final Edition — Inputs Pending` with the gaps listed.
+- [ ] On a weekday after ~19:00 IST, the 20:00 final is `Final Verified` (if the Mac ingested EOD and flows); otherwise it is `Final Edition — Inputs Pending` with the gaps listed.
 
 ---
 
@@ -359,22 +483,39 @@ curl -s https://<your-app>/api/reports/<report_id> | head -c 400
 | Action fails “DATABASE_URL repository secret is not set” | Add the secret in repo settings (§2.2). |
 | Action succeeds with all inputs `Pending Update` | The Mac hasn't ingested NSE EOD/flows yet; run `alphadesk daily` then `alphadesk sync-flows` locally, then re-dispatch `final`. |
 | Web page shows “Database unavailable” | Wrong/missing `DATABASE_URL` in Vercel env vars, or Neon project suspended (it wakes on first query). |
-| Vercel build succeeds, then deploy says “Vulnerable version of Next.js detected” (CVE-2025-66478) | The pinned `next` version is below the patched release. Keep `web/package.json` at `next` ≥ `15.5.31`, run `npm install`, commit both `package.json` and `package-lock.json`, push, and redeploy. |
+| Vercel build succeeds, then deploy says “Vulnerable version of Next.js detected” (CVE-2025-66478) | The pinned `next` version is below the patched release. Keep `web/package.json` at `next` ≥ `15.5.31`, run `npm install`, commit both `package.json` and `package-lock.json`, push, and redeploy. (`npm audit` is clean as of Phase 7 after the lockfile regen; do not `npm audit fix --force` — it jumps to Next 16.) |
 | `reports` row missing in Data Health | Run `alphadesk generate-report` once (it seeds `dataset_freshness`); or `alphadesk init-db`. |
 | `/market-data` says the archive is missing / setup needed | Run `cd engine && .venv/bin/alphadesk backfill-history` then `alphadesk run-studies` on the Mac (the Parquet archive is local-only and not deployed). |
 | A custom theme shows **Pending Update** | It is saved in `theme_baskets` but not computed yet — run `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` on the Mac. |
 | `research_studies` shows **Update Failed** | Inspect `data/run_studies.log` and the failed `generate_studies` row in `ingestion_runs`; existing snapshots are preserved. Fix the cause and re-run `run-studies`. |
+| **Locked out: every page goes to `/login` and the PIN is rejected** | Check `APP_ACCESS_PIN` in Vercel (and `web/.env.local` locally) for stray spaces/quotes — then **redeploy** after changing a Vercel env var. Clear the site cookie `alphadesk_access` to start fresh. If you forgot the PIN, set a new `APP_ACCESS_PIN` and redeploy (old cookies stop working); to disable the gate entirely, remove the variable and redeploy. |
+| **`/login` says “Access gate is off”** even though you set `APP_ACCESS_PIN` | Vercel env vars apply to new deployments only — trigger a redeploy. Locally, restart `next start`/`next dev` after editing `web/.env.local` (and rebuild if you used `next start`). |
+| **`curl` to an API returns `401 {"error":"AlphaDesk is locked…"}`** | The gate is on. Log in at `/login` in a browser, or unset `APP_ACCESS_PIN` and redeploy if you did not want it. |
+| **`alert-health` sends Telegram every run / sends nothing** | Every *changed* issue list sends once; identical fingerprints are deduped. `--force` re-sends. If nothing arrives, check `.venv/bin/alphadesk test-telegram` output, that both Telegram env vars are in root `.env`, and `ops_health.last_alert_error` on `/data-health`. |
+| **`ops_health` shows WARNING “backup missing/old”** | Run `cd engine && .venv/bin/alphadesk backup`; then `alert-health` sends a recovery message (or wait for the next scheduled run). |
+| **`ops_backups` shows Update Failed** | Inspect the latest `job_name = 'backup'` row in `ingestion_runs` (`error_message`) and ensure `data/backups/` is writable and the disk has > ~100 MB free. |
+| **Backup archive missing / how to restore** | Archives live only on this Mac (`data/backups/`, last 7 kept, unencrypted). Restore with `.venv/bin/alphadesk restore ../data/backups/<file>.jsonl.gz --replace --yes` — prefer restoring into a fresh Neon branch, not over live data. |
+| **Journal P&L looks wrong** | P&L, return %, R-multiple and win rate are **calculated on read** from your own entry/exit/stop/target and quantity. Open trades use the **latest stored EOD close** (never live) and are labelled unrealized. No brokerage/taxes/slippage are modelled. |
+| **A watchlist symbol shows stale or unpriced** | It has no stored EOD close for the latest session yet (new listing, suspended, or data gap) — it is counted under “Stale / unpriced” and shows “—”, never a guessed price. |
 | `sync-flows` stores tiny Upstox values or `upstox_error` | Upstox returns ₹ crore directly; check the token has not expired and that the collector stores values as received (no `1e7` scaling). The combined `CASH_PROVISIONAL` segment is unaffected. |
-| Telegram not sending | Both secrets must be set; message goes only when status is `CREATED` (not `NO_CHANGE`); check the action log line `telegram:`. |
+| Telegram not sending report pushes | Both secrets must be set; message goes only when status is `CREATED` (not `NO_CHANGE`); check the action log line `telegram:`. |
 | GH cron delayed | Normal on shared runners; run `workflow_dispatch` manually if an edition is urgent. |
 | Strict TLS errors locally | The engine uses `certifi` explicitly for RSS/Telegram; if you override `SSL_CERT_FILE` in your shell, unset it. |
+| `crontab` jobs never run | Check `date` shows IST (`Asia/Kolkata`), check `crontab -l`, grant cron Full Disk Access in macOS System Settings → Privacy & Security, and read the `data/*_cron.log` files. |
+| Cron keeps writing / messaging after you stopped using the Mac runs | You have not removed the crontab entries yet — see the removal instructions at the end of §3. |
 
 ---
 
 ## 9. Security checklist
 
 - [ ] `.env` and `web/.env.local` are untracked (`git check-ignore -v .env web/.env.local`).
+- [ ] `data/backups/`, `data/parquet/` and `data/raw/` are untracked (`git check-ignore -v data/backups data/parquet data/raw`).
 - [ ] Neon password rotated if it was ever pasted into chat/screenshots.
-- [ ] Upstox / Telegram tokens stored only as GitHub secrets + local `.env` (Upstox token is in local `.env` only; `data/parquet` and `data/raw` stay out of Git).
-- [ ] Repository is private unless you deliberately want the code public (data stays in Neon).
+- [ ] Upstox / Telegram tokens stored only as GitHub secrets + local `.env` (Upstox token is in local `.env` only).
+- [ ] Decide on repo visibility knowingly: the GitHub repo is currently **public** (code only, no data/secrets); make it private if you prefer, since data stays in Neon either way.
 - [ ] Vercel project env vars set for Production only (or Production + Preview knowingly).
+- [ ] **`APP_ACCESS_PIN` is set in Vercel (and redeployed) if the site is reachable by anyone else.** Long random PIN; change it if you suspect it leaked (this also invalidates old cookies). Remember the gate protects the site/API, not the Neon connection string.
+- [ ] Security headers present on the deployed URL (`curl -sI https://<your-app>/ | grep -iE 'content-security-policy|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|strict-transport-security'`; no `x-powered-by`).
+- [ ] `cd web && npm audit` reports 0 vulnerabilities and `npm run build` passes after dependency changes; keep `next` ≥ 15.5.31.
+- [ ] Backup archives treated as sensitive (gzip JSONL of the whole DB, unencrypted) and stored privately; rotate copies off the Mac only to encrypted storage.
+- [ ] When local Mac runs are no longer needed, remove the crontab lines and any loaded `launchd` job (§3).

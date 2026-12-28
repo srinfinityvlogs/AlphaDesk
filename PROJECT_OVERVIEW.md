@@ -1,8 +1,8 @@
 # PROJECT OVERVIEW — Personal Indian Equity Market Intelligence Platform
 
 > **Working Name:** AlphaDesk
-> **Status:** Phases 1–6 Built & Verified on Neon Postgres — Deployment (GitHub + Vercel) and Phase 7 Await Explicit User Approval
-> **Last Updated:** 2026-12-27 (IST) — Phase 6 Market Data Intelligence shipped (`study_v1.0`: 130.9 MB local 20Y ZSTD Parquet archive, DuckDB 2.0.1 study runner, Data Points, Multibaggers, Comebacks, thematic baskets with custom curation, `/market-data`, theme APIs, survivorship disclosures) + Upstox ₹ crore fix (60 `NSE_CASH` rows); Neon project `dry-surf-96033740`, branch `br-bitter-heart-bijlfpz1` live (**434.8 MB / 42.5%**, **24 `public` tables**, **22 sources**, **15 freshness datasets**, 433 runs, 18 `research_studies` snapshots)
+> **Status:** **Phases 1–7 Built, Verified & Deployed** (GitHub `srinfinityvlogs/AlphaDesk` + Vercel + Neon Postgres 18.7); Telegram configured for report pushes and Phase 7 health alerts
+> **Last Updated:** 2026-12-28 (IST) — Phase 7 shipped (`ops_v1.0`: `alert-health` Telegram digests with fingerprint dedupe/recovery, portable gzip JSONL `backup`/`restore`, `ops_health`/`ops_backups` freshness; `/watchlist` + stock-detail star; optional manual `/journal`; `/data-health` Operations panel; optional `APP_ACCESS_PIN` gate via middleware; security headers; `npm audit` 0 vulnerabilities via lockfile regen). **Not built (deferred, no dead controls):** broker-API Intraday Breadth, saved `screener_presets`. Neon project `dry-surf-96033740`, branch `br-bitter-heart-bijlfpz1` live (**435 MB / 42.5%**, **26 `public` tables**, **23 sources**, **17 freshness datasets**, 437 runs, 18 `research_studies` snapshots, first local backup 62.23 MB / 1,388,223 rows)
 
 ---
 
@@ -17,7 +17,8 @@ Build a practical, fast, accurate, **personal-use Indian Equity Market Intellige
 - Institutional fund flows (daily provisional FII/DII cash + fortnightly NSDL FPI sector flows)
 - Automated daily market reports (`08:30 IST Pre-Market`, `16:15 IST Preliminary`, `20:00 IST Final` in `Asia/Kolkata` timezone, deterministic `report_v1.0`)
 - Long-term market data studies (`study_v1.0`: 20-year archive, Daily Data Points, Multibaggers, Comebacks, thematic growth baskets with custom curation — survivorship bias disclosed)
-- Full **source transparency** and **data health monitoring**
+- Personal workspace (Phase 7: Watchlist, optional manual Trading Journal) and operations (`ops_v1.0`: Telegram health alerts, local backups)
+- Full **source transparency** and **data health monitoring** (expanded in Phase 7 with the Operations panel)
 
 ---
 
@@ -47,8 +48,8 @@ Build a practical, fast, accurate, **personal-use Indian Equity Market Intellige
 
 ## 4. Local Workspace Context
 
-- **Target Project Directory:** `/Users/travelandfood/Desktop/Alpha Project/` (AlphaDesk engine, web app and architecture docs; Phases 1–6 built and verified).
-- **Separate Existing Project Detected:** `/Users/travelandfood/AlphaLog/` contains an existing Google Apps Script + Telegram Bot stock watchlist tracker. It is untouched and kept separate. Phase 5's optional Telegram push uses env-configured `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (the AlphaLog bot was not reused directly).
+- **Target Project Directory:** `/Users/travelandfood/Desktop/Alpha Project/` (AlphaDesk engine, web app and architecture docs; Phases 1–7 built and verified).
+- **Separate Existing Project Detected:** `/Users/travelandfood/AlphaLog/` contains an existing Google Apps Script + Telegram Bot stock watchlist tracker. It is untouched and kept separate. Phase 5's optional Telegram push and Phase 7 health alerts use env-configured `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (the AlphaLog bot was not reused directly).
 
 ---
 

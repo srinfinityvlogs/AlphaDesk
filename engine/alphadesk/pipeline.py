@@ -290,6 +290,15 @@ DEFAULT_DATA_SOURCES = [
         "terms_note": "Deterministic rule-generated Data Points, Multibagger/Comeback studies and equal-weight thematic baskets computed over the local ZSTD Parquet archive. Survivorship-biased, no transaction costs, not investment advice.",
         "personal_only": False,
     },
+    {
+        "code": "ALPHADESK_OPS",
+        "name": "AlphaDesk Personal Ops (ops_v1.0 — health alerts & backups)",
+        "base_url": "internal://alphadesk/ops",
+        "classification": "E",
+        "expected_schedule": "On demand (optional local cron: health alert after the evening sync, backup weekly)",
+        "terms_note": "Internal operations: health-check digests delivered to the owner's Telegram, and portable gzipped JSONL backups of the AlphaDesk database stored locally. No external data is collected.",
+        "personal_only": False,
+    },
 ]
 
 

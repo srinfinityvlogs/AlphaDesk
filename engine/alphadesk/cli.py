@@ -22,11 +22,15 @@ from alphadesk.models import (
     IndexDaily,
     IndexRrgDaily,
     InstitutionalFlowDaily,
+    JournalEntry,
     MarketBreadthDaily,
     Report,
+    ResearchStudy,
     SectorFundamentalsQuarterly,
     SectorMetricsDaily,
     Stock,
+    ThemeBasket,
+    Watchlist,
 )
 from alphadesk.report_engine import generate_report
 from alphadesk.research.archive import backfill_history
@@ -169,6 +173,30 @@ def main() -> None:
     p_bh.add_argument("--refresh", action="store_true", help="Ignore cached API batches and refetch")
     p_bh.add_argument("--skip-indices", action="store_true")
     p_bh.add_argument("--skip-equities", action="store_true")
+
+    p_alert = sub.add_parser(
+        "alert-health",
+        help="Phase 7: evaluate data health and push a Telegram digest when issues are new or changed",
+    )
+    p_alert.add_argument("--dry-run", action="store_true", help="Evaluate and print the digest without sending or writing state")
+    p_alert.add_argument("--force", action="store_true", help="Send even when the issue fingerprint is unchanged")
+    p_alert.add_argument("--no-telegram", action="store_true", help="Evaluate and save state but never send a Telegram message")
+
+    p_tg = sub.add_parser("test-telegram", help="Send a one-off Telegram test message to verify bot/chat configuration")
+    p_tg.add_argument("--message", type=str, default=None)
+
+    p_bk = sub.add_parser(
+        "backup",
+        help="Phase 7: write a gzipped JSONL archive of the database to data/backups/ and prune old archives",
+    )
+    p_bk.add_argument("--out", type=Path, default=None, help="Directory for archives (default: <DATA_DIR>/backups)")
+    p_bk.add_argument("--keep", type=int, default=None, help="Archives to keep (default: OpsConfig.backup_keep = 7)")
+    p_bk.add_argument("--tables", type=str, default=None, help="Comma-separated table names (default: every table)")
+
+    p_rs = sub.add_parser("restore", help="Restore an archive written by `alphadesk backup` (requires --yes)")
+    p_rs.add_argument("file", type=Path)
+    p_rs.add_argument("--replace", action="store_true", help="Delete existing rows in the archive's tables before loading")
+    p_rs.add_argument("--yes", action="store_true", help="Confirm the restore")
 
     sub.add_parser("health", help="Print DB row counts and dataset freshness status")
 
@@ -407,6 +435,75 @@ def main() -> None:
             f"equities={eq.get('symbols')}/{eq.get('requested')} ({eq.get('rows')} rows, missing {eq.get('missing_count')})"
         )
 
+    elif args.cmd == "alert-health":
+        from alphadesk.ops.health import format_telegram_digest, run_health_alert
+
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        res = run_health_alert(
+            engine,
+            settings,
+            send_telegram=not args.no_telegram,
+            force=args.force,
+            dry_run=args.dry_run,
+            log=print,
+        )
+        alert = res["alert"]
+        report = {k: v for k, v in res.items() if k != "alert"}
+        if args.dry_run:
+            print(format_telegram_digest(report, max_chars=settings.ops.telegram_max_chars))
+            print(
+                f"\n[dry-run] would_send={alert['would_send']} · reason={alert['reason']} · "
+                f"telegram_configured={alert['telegram_configured']}"
+            )
+        else:
+            print(f"Health: {res['status_label']} · {len(res['issues'])} issue(s) · alert: {alert['reason']} · sent={alert['sent']}")
+            for issue in res["issues"]:
+                print(f"  [{issue['severity'].upper()}] {issue['title']} — {issue['detail']}")
+            print(f"  telegram: {alert.get('telegram')}")
+            tg = alert.get("telegram") or {}
+            if alert.get("should_send") and not tg.get("sent") and not tg.get("skipped"):
+                raise SystemExit(1)
+
+    elif args.cmd == "test-telegram":
+        from alphadesk.ops.health import test_telegram
+
+        res = test_telegram(settings, message=args.message)
+        print(f"Telegram test: {res}")
+        if not res.get("sent"):
+            raise SystemExit(1)
+
+    elif args.cmd == "backup":
+        from alphadesk.ops.backup import backup_database
+
+        init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        tables = [t.strip() for t in args.tables.split(",") if t.strip()] if args.tables else None
+        res = backup_database(engine, settings, out_dir=args.out, keep=args.keep, tables=tables, log=print)
+        print(
+            f"Backup written: {res['path']} ({res['size_bytes'] / 1048576:.2f} MB · "
+            f"{res['total_rows']:,} rows · sha256 {res['sha256'][:16]}…) in {res['duration_s']}s"
+        )
+        if res["removed"]:
+            print(f"Pruned old archives: {', '.join(res['removed'])}")
+
+    elif args.cmd == "restore":
+        from alphadesk.ops.backup import restore_backup
+
+        if not args.yes:
+            print(
+                "Refusing to restore without --yes. This writes into the configured database; "
+                "add --replace to delete existing rows in the archive's tables first."
+            )
+            raise SystemExit(2)
+        res = restore_backup(engine, args.file, replace=args.replace, log=print)
+        print(
+            f"Restore complete: {res['rows_read']:,} row(s) across {res['tables']} table(s) "
+            f"in {res['duration_s']}s (replace={res['replaced']})"
+        )
+
     elif args.cmd == "health":
         with engine.connect() as conn:
             print("=== AlphaDesk DB Summary ===")
@@ -424,6 +521,10 @@ def main() -> None:
                 ("fpi_sector_flows", FpiSectorFlow),
                 ("fpi_sector_backtest", FpiSectorBacktest),
                 ("reports", Report),
+                ("research_studies", ResearchStudy),
+                ("theme_baskets", ThemeBasket),
+                ("watchlists", Watchlist),
+                ("journal_entries", JournalEntry),
             ]:
                 cnt = conn.execute(select(func.count()).select_from(tbl)).scalar_one()
                 print(f"  {label:<24}: {cnt:,}")

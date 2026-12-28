@@ -22,9 +22,10 @@ web/.open-next/
 web/next-env.d.ts
 *.tsbuildinfo
 
-# Local raw market snapshots, SQLite test DBs, and cold Parquet archives
+# Local raw market snapshots, SQLite test DBs, cold Parquet archives and personal backups
 data/raw/
 data/parquet/
+data/backups/
 data/*.db
 data/*.db-wal
 data/*.db-shm

@@ -490,6 +490,8 @@ export async function getDataHealthPayload() {
       institutional_flows_daily: string;
       fpi_sector_flows: string;
       fpi_sector_backtest: string;
+      watchlists: string;
+      journal_entries: string;
     }>(`
       SELECT
         (SELECT COUNT(*) FROM stocks)::text AS stocks,
@@ -504,7 +506,9 @@ export async function getDataHealthPayload() {
         (SELECT COUNT(*) FROM sector_fundamentals_quarterly)::text AS sector_fundamentals_quarterly,
         (SELECT COUNT(*) FROM institutional_flows_daily)::text AS institutional_flows_daily,
         (SELECT COUNT(*) FROM fpi_sector_flows)::text AS fpi_sector_flows,
-        (SELECT COUNT(*) FROM fpi_sector_backtest)::text AS fpi_sector_backtest
+        (SELECT COUNT(*) FROM fpi_sector_backtest)::text AS fpi_sector_backtest,
+        (SELECT COUNT(*) FROM watchlists)::text AS watchlists,
+        (SELECT COUNT(*) FROM journal_entries)::text AS journal_entries
     `),
     query<{ db_bytes: string }>(`SELECT pg_database_size(current_database())::text AS db_bytes`).catch(() => []),
   ]);
@@ -525,6 +529,8 @@ export async function getDataHealthPayload() {
         institutional_flows_daily: Number(statsRows[0].institutional_flows_daily),
         fpi_sector_flows: Number(statsRows[0].fpi_sector_flows),
         fpi_sector_backtest: Number(statsRows[0].fpi_sector_backtest),
+        watchlists: Number(statsRows[0].watchlists),
+        journal_entries: Number(statsRows[0].journal_entries),
         db_size_mb: dbBytes !== null ? Number((dbBytes / (1024 * 1024)).toFixed(1)) : null,
         neon_free_limit_mb: 1024,
       }

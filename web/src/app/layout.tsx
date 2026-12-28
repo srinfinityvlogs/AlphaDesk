@@ -24,7 +24,7 @@ export const metadata: Metadata = {
     template: "%s · AlphaDesk",
   },
   description:
-    "Personal Indian equity market intelligence: benchmark dashboard, market breadth, regime checklist and data health on official NSE EOD data.",
+    "Personal Indian equity market intelligence: benchmark dashboard, market breadth, stock intelligence, screeners, reports, a personal watchlist and journal, and data health on official NSE EOD data.",
 };
 
 const themeInit = `(function(){try{var t=localStorage.getItem('alphadesk-theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark');}}catch(e){}})();`;

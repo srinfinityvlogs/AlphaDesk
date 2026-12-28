@@ -162,6 +162,26 @@ class ResearchConfig:
 
 
 @dataclass(frozen=True)
+class OpsConfig:
+    """Configurable rules for Phase 7 personal operations (ops_v1.0)."""
+
+    formula_version: str = "ops_v1.0"
+    # Alert when the hot Postgres database crosses this share of the 1 GB Neon free tier.
+    db_alert_pct: float = 80.0
+    db_critical_pct: float = 90.0
+    # Failed / partial runs newer than this many hours are called out in a health digest.
+    failed_run_lookback_hours: int = 24
+    # A trading day's NSE EOD data is expected after this IST time (daily cron runs 19:30).
+    eod_expected_after_ist: str = "19:00"
+    # A local backup older than this many days is called out in a health digest.
+    backup_max_age_days: int = 8
+    # Number of local backup archives to keep in data/backups/.
+    backup_keep: int = 7
+    # Telegram messages are capped by the Bot API; long digests are trimmed safely.
+    telegram_max_chars: int = 3500
+
+
+@dataclass(frozen=True)
 class Settings:
     app_name: str = field(default_factory=lambda: os.getenv("APP_NAME", "AlphaDesk"))
     database_url: str = field(
@@ -185,6 +205,7 @@ class Settings:
     flows: FlowConfig = field(default_factory=FlowConfig)
     reports: ReportConfig = field(default_factory=ReportConfig)
     research: "ResearchConfig" = field(default_factory=lambda: ResearchConfig())
+    ops: OpsConfig = field(default_factory=OpsConfig)
 
     @property
     def raw_dir(self) -> Path:
@@ -217,5 +238,12 @@ def get_settings(db_override: str | None = None) -> Settings:
             data_dir=base.data_dir,
             initial_backfill_months=base.initial_backfill_months,
             index_history_years=base.index_history_years,
+            breadth=base.breadth,
+            sector=base.sector,
+            fundamentals=base.fundamentals,
+            flows=base.flows,
+            reports=base.reports,
+            research=base.research,
+            ops=base.ops,
         )
     return base

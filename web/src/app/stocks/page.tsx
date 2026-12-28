@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { ArrowDownRight, ArrowUpRight, BarChart3, LineChart } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, BarChart3, BookOpen, LineChart } from "lucide-react";
 import { checkDb } from "@/lib/db";
 import { getFreshnessMap, type FreshnessRow, type StockSnapshot } from "@/lib/queries";
+import { getWatchlistSymbolSet } from "@/lib/watchlist-server";
 import {
   getStockDetail,
   getTopLiquidStocks,
@@ -21,6 +22,7 @@ import { StatTile } from "@/components/ui/StatTile";
 import { Callout, DbDisconnected } from "@/components/ui/StateViews";
 import { PriceChart } from "@/components/stocks/PriceChart";
 import { SymbolPicker } from "@/components/stocks/SymbolPicker";
+import { WatchlistToggle } from "@/components/watchlist/WatchlistToggle";
 import { CapBadge, SetupBadges, StageBadge } from "@/components/screeners/ScreenerResults";
 
 export const dynamic = "force-dynamic";
@@ -612,10 +614,12 @@ function StockDetail({
   detail,
   freshness,
   quoteFresh,
+  inWatchlist,
 }: {
   detail: StockDetailPayload;
   freshness: Record<string, FreshnessRow>;
   quoteFresh: FreshnessRow | null;
+  inWatchlist: boolean;
 }) {
   const s = detail.snapshot;
   const rawClose = s.close !== null ? Number(s.close) : null;
@@ -677,6 +681,17 @@ function StockDetail({
                 Raw close, session {s.trade_date ? fmtDateIN(s.trade_date) : "—"}
                 {prevClose !== null ? ` · prev ₹${fmtNum(prevClose, 2)}` : ""}
               </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <WatchlistToggle symbol={s.symbol} initialInList={inWatchlist} />
+              <Link
+                href={`/journal?symbol=${encodeURIComponent(s.symbol)}&new=1`}
+                className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-muted transition-colors hover:border-brand/40 hover:text-ink"
+                title={`Log a trade for ${s.symbol} in your personal journal`}
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden />
+                Log a trade
+              </Link>
             </div>
             <div className="mt-1 w-full max-w-xs">
               <SymbolPicker compact placeholder="Switch stock…" />
@@ -832,6 +847,16 @@ export default async function StocksPage({ searchParams }: { searchParams: Promi
 
   if (!detail) return <NotFound symbol={symbol} />;
 
-  const freshness = await getFreshnessMap();
-  return <StockDetail detail={detail} freshness={freshness} quoteFresh={freshness.daily_prices ?? null} />;
+  const [freshness, watchlistSymbols] = await Promise.all([
+    getFreshnessMap(),
+    getWatchlistSymbolSet().catch(() => new Set<string>()),
+  ]);
+  return (
+    <StockDetail
+      detail={detail}
+      freshness={freshness}
+      quoteFresh={freshness.daily_prices ?? null}
+      inWatchlist={watchlistSymbols.has(detail.snapshot.symbol.toUpperCase())}
+    />
+  );
 }
