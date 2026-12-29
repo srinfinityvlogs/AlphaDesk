@@ -1,4 +1,5 @@
-import { query, checkDb } from "./db";
+import { query, configuredDbStatus } from "./db";
+import { cachedRead } from "./cache";
 import { toIsoDate } from "./format";
 import {
   RRG_BENCHMARK_SYMBOLS,
@@ -118,7 +119,7 @@ export interface BreadthRow {
 
 const BENCHMARK_SYMBOLS = ["NIFTY_50", "NIFTY_500", "NIFTY_MIDCAP_150", "NIFTY_SMALLCAP_250"];
 
-export async function getBenchmarkCards(): Promise<IndexCardData[]> {
+async function getBenchmarkCardsImpl(): Promise<IndexCardData[]> {
   const rows = await query<{
     symbol: string;
     name: string;
@@ -175,7 +176,7 @@ export async function getBenchmarkCards(): Promise<IndexCardData[]> {
   return out;
 }
 
-export async function getFreshnessMap(): Promise<Record<string, FreshnessRow>> {
+async function getFreshnessMapImpl(): Promise<Record<string, FreshnessRow>> {
   const rows = await query<FreshnessRow>(`
     SELECT f.dataset_key, f.display_name, f.status,
            f.latest_data_date::text AS latest_data_date,
@@ -202,7 +203,7 @@ export interface DataSourceRecord {
   personal_only: boolean;
 }
 
-export async function getDataSources(): Promise<{
+async function getDataSourcesImpl(): Promise<{
   sources: DataSourceRecord[];
   datasets: FreshnessRow[];
 }> {
@@ -327,7 +328,7 @@ export async function getStockSnapshot(symbol: string): Promise<StockSnapshot | 
   return rows[0] ?? null;
 }
 
-export async function suggestStocks(term: string, limit = 6): Promise<
+async function suggestStocksImpl(term: string, limit = 6): Promise<
   Array<{ symbol: string; company_name: string; series: string }>
 > {
   const clean = term.trim();
@@ -345,34 +346,41 @@ export async function suggestStocks(term: string, limit = 6): Promise<
   );
 }
 
-export async function getBreadthHistory(limit = 260): Promise<BreadthRow[]> {
+async function getBreadthHistoryImpl(limit = 260): Promise<BreadthRow[]> {
+  // Only the latest session renders the regime, cap-tier and sector breakdowns,
+  // so the JSON blobs are selected for that row only instead of being fetched
+  // for every session and discarded in JS.
   const rows = await query<BreadthRow>(
     `
-    SELECT trade_date::text AS trade_date, universe,
-           advances, declines, unchanged, total_stocks, ad_ratio,
-           n_elig_20dma, above_20dma, below_20dma, pct_above_20dma,
-           n_elig_50dma, above_50dma, below_50dma, pct_above_50dma,
-           n_elig_200dma, above_200dma, below_200dma, pct_above_200dma,
-           up_4p5_pct, down_4p5_pct, up_20pct_5d, down_20pct_5d, up_20pct_10d, down_20pct_10d,
-           nh_1m, nl_1m, nh_3m, nl_3m, nh_6m, nl_6m, nh_52w, nl_52w,
-           stage_breakout, stage_uptrend, stage_pullback, stage_sideways, stage_downtrend,
-           breadth_label, regime_score, regime_label, regime_json,
-           cap_breakdown_json, sector_breadth_json, formula_version
-    FROM market_breadth_daily
-    WHERE universe = 'NSE_MAIN'
-    ORDER BY trade_date DESC
-    LIMIT $1
+    WITH picked AS (
+      SELECT *
+      FROM market_breadth_daily
+      WHERE universe = 'NSE_MAIN'
+      ORDER BY trade_date DESC
+      LIMIT $1
+    ),
+    latest AS (SELECT MAX(trade_date) AS dt FROM picked)
+    SELECT p.trade_date::text AS trade_date, p.universe,
+           p.advances, p.declines, p.unchanged, p.total_stocks, p.ad_ratio,
+           p.n_elig_20dma, p.above_20dma, p.below_20dma, p.pct_above_20dma,
+           p.n_elig_50dma, p.above_50dma, p.below_50dma, p.pct_above_50dma,
+           p.n_elig_200dma, p.above_200dma, p.below_200dma, p.pct_above_200dma,
+           p.up_4p5_pct, p.down_4p5_pct, p.up_20pct_5d, p.down_20pct_5d,
+           p.up_20pct_10d, p.down_20pct_10d,
+           p.nh_1m, p.nl_1m, p.nh_3m, p.nl_3m, p.nh_6m, p.nl_6m, p.nh_52w, p.nl_52w,
+           p.stage_breakout, p.stage_uptrend, p.stage_pullback, p.stage_sideways,
+           p.stage_downtrend, p.breadth_label, p.regime_score, p.regime_label,
+           CASE WHEN p.trade_date = l.dt THEN p.regime_json END AS regime_json,
+           CASE WHEN p.trade_date = l.dt THEN p.cap_breakdown_json END AS cap_breakdown_json,
+           CASE WHEN p.trade_date = l.dt THEN p.sector_breadth_json END AS sector_breadth_json,
+           p.formula_version
+    FROM picked p
+    JOIN latest l ON TRUE
+    ORDER BY p.trade_date DESC
     `,
     [limit],
   );
   rows.reverse(); // chronological ascending
-  // Only the latest session renders the regime, cap-tier and sector breakdowns;
-  // drop those JSON blobs from older rows so pages and API responses stay small.
-  for (let i = 0; i < rows.length - 1; i++) {
-    rows[i].regime_json = null;
-    rows[i].cap_breakdown_json = null;
-    rows[i].sector_breadth_json = null;
-  }
   return rows;
 }
 
@@ -440,7 +448,7 @@ function isUndefinedTable(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { code?: string }).code === "42P01";
 }
 
-export async function getIntradayBreadth(tradeDate?: string | null): Promise<IntradayBreadthPayload> {
+async function getIntradayBreadthImpl(tradeDate?: string | null): Promise<IntradayBreadthPayload> {
   const empty: IntradayBreadthPayload = { available: true, tradeDate: null, rows: [], latest: null };
   try {
     let day: string | null = null;
@@ -475,7 +483,7 @@ export async function getIntradayBreadth(tradeDate?: string | null): Promise<Int
   }
 }
 
-export async function getDashboardSectorMovers(): Promise<
+async function getDashboardSectorMoversImpl(): Promise<
   Array<{ name: string; close: number; pct_change: number | null; pe_ratio: number | null; trade_date: string }>
 > {
   const rows = await query<{
@@ -498,13 +506,12 @@ export async function getDashboardSectorMovers(): Promise<
 }
 
 export async function getDataHealthPayload() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return { db, freshness: [], runs: [], anomalies: [], stats: null, exceptions: [] };
   }
 
-  const [freshness, runs, anomalies, exceptions, statsRows, sizeRows, presetCount, intradayCount] =
-    await Promise.all([
+  const data = await Promise.all([
     getFreshnessMap().then((m) => Object.values(m)),
     query<{
       run_id: number;
@@ -619,7 +626,21 @@ export async function getDataHealthPayload() {
     query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM intraday_breadth_snapshots`)
       .then((rows) => Number(rows[0]?.n ?? 0))
       .catch(() => null),
-  ]);
+  ]).then(
+    (v) => ({ ok: true as const, v }),
+    (err: unknown) => ({ ok: false as const, err: err instanceof Error ? err : new Error(String(err)) }),
+  );
+  if (!data.ok) {
+    return {
+      db: { configured: true, connected: false, error: data.err.message },
+      freshness: [],
+      runs: [],
+      anomalies: [],
+      stats: null,
+      exceptions: [],
+    };
+  }
+  const [freshness, runs, anomalies, exceptions, statsRows, sizeRows, presetCount, intradayCount] = data.v;
 
   const dbBytes = sizeRows[0]?.db_bytes ? Number(sizeRows[0].db_bytes) : null;
   const stats = statsRows[0]
@@ -702,7 +723,7 @@ function intOrNull(v: unknown): number | null {
 }
 
 /** Latest daily sector snapshot for every benchmark (22 sectors × 5 benchmarks). */
-export async function getSectorsOverview(): Promise<SectorBenchmarkSnapshot[]> {
+async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
   const rows = await query<{
     sector_id: number;
     code: string;
@@ -822,7 +843,7 @@ interface RrgRawRow {
 }
 
 /** RRG approximation trails for official sectoral/broad indices or stock-sector composites. */
-export async function getSectorRrg(params: RrgQueryParams): Promise<SectorRrgPayload> {
+async function getSectorRrgImpl(params: RrgQueryParams): Promise<SectorRrgPayload> {
   const mode = params.mode;
   const benchmark = params.benchmark;
   const timeframe = params.timeframe;
@@ -1006,7 +1027,7 @@ function horizonReturn(
  * Latest NSE/Nifty Indices level + valuation snapshot for every tracked index (India VIX
  * excluded) with Calculated 1Y return and 3Y/5Y CAGR where enough price history exists.
  */
-export async function getIndicesValuation(): Promise<IndicesValuationPayload> {
+async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
   const raw = await query<{
     symbol: string;
     name: string;
@@ -1144,3 +1165,15 @@ export async function getIndicesValuation(): Promise<IndicesValuationPayload> {
     rows,
   };
 }
+
+// Cached read models (see lib/cache.ts). Personal data is never cached.
+export const getBenchmarkCards = cachedRead("getBenchmarkCards", 300, getBenchmarkCardsImpl);
+export const getFreshnessMap = cachedRead("getFreshnessMap", 60, getFreshnessMapImpl);
+export const getDataSources = cachedRead("getDataSources", 300, getDataSourcesImpl);
+export const suggestStocks = cachedRead("suggestStocks", 300, suggestStocksImpl);
+export const getBreadthHistory = cachedRead("getBreadthHistory", 300, getBreadthHistoryImpl);
+export const getIntradayBreadth = cachedRead("getIntradayBreadth", 60, getIntradayBreadthImpl);
+export const getDashboardSectorMovers = cachedRead("getDashboardSectorMovers", 300, getDashboardSectorMoversImpl);
+export const getSectorsOverview = cachedRead("getSectorsOverview", 300, getSectorsOverviewImpl);
+export const getSectorRrg = cachedRead("getSectorRrg", 300, getSectorRrgImpl);
+export const getIndicesValuation = cachedRead("getIndicesValuation", 300, getIndicesValuationImpl);

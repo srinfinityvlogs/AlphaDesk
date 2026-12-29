@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import {
   WatchlistError,
   removeWatchlistSymbol,
@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 /** Replace (or clear) the personal note on a tracked symbol. */
 export async function PATCH(request: Request, context: { params: Promise<{ symbol: string }> }) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }
@@ -43,7 +43,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ symbo
 
 /** Remove a symbol from the watchlist. */
 export async function DELETE(_request: Request, context: { params: Promise<{ symbol: string }> }) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }

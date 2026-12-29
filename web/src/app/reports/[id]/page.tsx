@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, FileText, ListTree } from "lucide-react";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getReportById } from "@/lib/reports-server";
 import {
   fmtReportDate,
@@ -180,7 +180,7 @@ export default async function ReportReaderPage({ params }: { params: Promise<{ i
   const numericId = Number(id);
   if (!Number.isInteger(numericId) || numericId <= 0) notFound();
 
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return (
       <>
@@ -195,7 +195,20 @@ export default async function ReportReaderPage({ params }: { params: Promise<{ i
     );
   }
 
-  const payload = await getReportById(numericId);
+  const payload = await getReportById(numericId).catch((err: unknown): Error => (err instanceof Error ? err : new Error(String(err))));
+  if (payload instanceof Error) {
+    return (
+      <>
+        <Link
+          href="/reports"
+          className="mb-5 inline-flex items-center gap-1.5 text-[12px] font-medium text-muted transition-colors hover:text-ink"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden /> All reports
+        </Link>
+        <DbDisconnected db={{ configured: true, connected: false, error: payload.message }} />
+      </>
+    );
+  }
   if (!payload) notFound();
   const { report: r, revisions, newer, older } = payload;
   const tm = reportTypeMeta(r.report_type);

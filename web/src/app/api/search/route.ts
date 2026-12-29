@@ -20,26 +20,31 @@ export async function GET(req: NextRequest) {
       latest_date: string | null;
     }>(
       `
-      SELECT s.symbol, s.company_name, s.series, s.amfi_category,
+      WITH matches AS (
+        -- Pick the 12 matches first; the latest-price lookup below then runs
+        -- 12 times instead of once per matching stock.
+        SELECT s.stock_id, s.symbol, s.company_name, s.series, s.amfi_category, s.sector_id,
+               CASE WHEN UPPER(s.symbol) = $2 THEN 0
+                    WHEN UPPER(s.symbol) LIKE $3 THEN 1
+                    ELSE 2 END AS rank_bucket,
+               s.is_active, s.is_etf_or_reit
+        FROM stocks s
+        WHERE UPPER(s.symbol) LIKE $1 OR UPPER(s.company_name) LIKE $1
+        ORDER BY rank_bucket, s.is_active DESC, s.is_etf_or_reit ASC, s.symbol ASC
+        LIMIT 12
+      )
+      SELECT m.symbol, m.company_name, m.series, m.amfi_category,
              sec.name AS sector_name,
              p.close AS latest_close,
              p.trade_date::text AS latest_date
-      FROM stocks s
-      LEFT JOIN sectors sec ON sec.sector_id = s.sector_id
+      FROM matches m
+      LEFT JOIN sectors sec ON sec.sector_id = m.sector_id
       LEFT JOIN LATERAL (
         SELECT close, trade_date FROM daily_prices dp
-        WHERE dp.stock_id = s.stock_id
+        WHERE dp.stock_id = m.stock_id
         ORDER BY dp.trade_date DESC LIMIT 1
       ) p ON true
-      WHERE UPPER(s.symbol) LIKE $1 OR UPPER(s.company_name) LIKE $1
-      ORDER BY
-        CASE WHEN UPPER(s.symbol) = $2 THEN 0
-             WHEN UPPER(s.symbol) LIKE $3 THEN 1
-             ELSE 2 END,
-        s.is_active DESC,
-        s.is_etf_or_reit ASC,
-        s.symbol ASC
-      LIMIT 12
+      ORDER BY m.rank_bucket, m.is_active DESC, m.is_etf_or_reit ASC, m.symbol ASC
       `,
       [pattern, q.toUpperCase(), `${q.toUpperCase()}%`],
     );

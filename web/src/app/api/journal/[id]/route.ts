@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { JournalError, deleteJournalEntry, updateJournalEntry } from "@/lib/journal-server";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +12,7 @@ function parseId(raw: string): number | null {
 
 /** Update any subset of a journal entry; cross-field rules apply to the merged row. */
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }
@@ -46,7 +46,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
 /** Delete a journal entry. */
 export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }

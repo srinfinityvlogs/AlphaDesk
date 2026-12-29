@@ -1,4 +1,4 @@
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getFreshnessMap } from "@/lib/queries";
 import { parseCustomFilters, parsePresetIds } from "@/lib/stocks";
 import { runScreeners, runSwingScan, type SwingTimeframe } from "@/lib/stocks-server";
@@ -24,7 +24,7 @@ function one(v: string | string[] | undefined): string | undefined {
 
 export default async function ScreenersPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const db = await checkDb();
+  const db = configuredDbStatus();
 
   const header = (
     <PageHeader
@@ -52,49 +52,48 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
   const viewRaw = (one(sp.view) ?? one(sp.tab) ?? "").trim();
   const view: ScreenersViewMode = viewRaw === "custom" ? "custom" : viewRaw === "swing" ? "swing" : "presets";
 
-  const [freshness] = await Promise.all([getFreshnessMap()]);
-  const fresh = freshness.daily_prices ?? null;
-
   try {
-    let screeners = null;
-    let swing = null;
-    let savedPresets: ScreenerPresetRow[] = [];
-    let savedPresetsAvailable = true;
-
-    if (view !== "swing") {
-      const saved = await listSavedPresets();
-      savedPresets = saved.presets;
-      savedPresetsAvailable = saved.available;
-    }
-
-    if (view === "swing") {
-      const timeframe: SwingTimeframe = one(sp.timeframe) === "weekly" ? "weekly" : "daily";
-      swing = await runSwingScan(timeframe, one(sp.setup) ?? null);
-    } else if (view === "custom") {
-      const filters = parseCustomFilters({
-        rsMin: one(sp.rsMin),
-        near52w: one(sp.near52w),
-        nearAth: one(sp.nearAth),
-        sector: one(sp.sector),
-        size: one(sp.size),
-        at20: one(sp.at20),
-        minVol: one(sp.minVol),
-        stage: one(sp.stage),
-        rsiMin: one(sp.rsiMin),
-        rsiMax: one(sp.rsiMax),
-      });
-      screeners = await runScreeners({
-        view: "custom",
-        filters,
-        showAll: one(sp.showAll) === "1",
-      });
-    } else {
-      screeners = await runScreeners({
+    // Freshness, saved presets and the screen itself are independent:
+    // run them in parallel instead of as a waterfall.
+    const runView = () => {
+      if (view === "swing") {
+        const timeframe: SwingTimeframe = one(sp.timeframe) === "weekly" ? "weekly" : "daily";
+        return runSwingScan(timeframe, one(sp.setup) ?? null);
+      }
+      if (view === "custom") {
+        const filters = parseCustomFilters({
+          rsMin: one(sp.rsMin),
+          near52w: one(sp.near52w),
+          nearAth: one(sp.nearAth),
+          sector: one(sp.sector),
+          size: one(sp.size),
+          at20: one(sp.at20),
+          minVol: one(sp.minVol),
+          stage: one(sp.stage),
+          rsiMin: one(sp.rsiMin),
+          rsiMax: one(sp.rsiMax),
+        });
+        return runScreeners({ view: "custom", filters, showAll: one(sp.showAll) === "1" });
+      }
+      return runScreeners({
         view: "presets",
         presetIds: parsePresetIds(one(sp.presets)),
         showAll: one(sp.showAll) === "1",
       });
-    }
+    };
+
+    const [freshness, saved, result] = await Promise.all([
+      getFreshnessMap(),
+      view !== "swing"
+        ? listSavedPresets()
+        : Promise.resolve({ presets: [] as ScreenerPresetRow[], available: true }),
+      runView(),
+    ]);
+    const fresh = freshness.daily_prices ?? null;
+    const savedPresets = saved.presets;
+    const savedPresetsAvailable = saved.available;
+    const screeners = view === "swing" ? null : (result as Awaited<ReturnType<typeof runScreeners>>);
+    const swing = view === "swing" ? (result as Awaited<ReturnType<typeof runSwingScan>>) : null;
 
     const tradeDate = screeners?.tradeDate ?? swing?.tradeDate ?? null;
 

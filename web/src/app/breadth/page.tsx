@@ -1,4 +1,4 @@
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getBreadthHistory, getFreshnessMap, getIntradayBreadth } from "@/lib/queries";
 import { fmtDateIN, fmtIstStamp } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Market Breadth" };
 
 export default async function BreadthPage() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return (
       <>
@@ -26,11 +26,27 @@ export default async function BreadthPage() {
     );
   }
 
-  const [rows, freshness, intraday] = await Promise.all([
+  const data = await Promise.all([
     getBreadthHistory(400),
     getFreshnessMap(),
     getIntradayBreadth(),
-  ]);
+  ]).then(
+    (v) => ({ ok: true as const, v }),
+    (err: unknown) => ({ ok: false as const, err: err instanceof Error ? err : new Error(String(err)) }),
+  );
+  if (!data.ok) {
+    return (
+      <>
+        <PageHeader
+          eyebrow="Market Breadth · breadth_v1.0"
+          title="How broad is the move?"
+          description="Equal-weight participation of NSE mainboard stocks, calculated from official EOD prices, plus an optional intraday broker-quote layer."
+        />
+        <DbDisconnected db={{ configured: true, connected: false, error: data.err.message }} />
+      </>
+    );
+  }
+  const [rows, freshness, intraday] = data.v;
   const latest = rows.length > 0 ? rows[rows.length - 1] : null;
   const breadthFreshness = freshness.market_breadth ?? null;
   const intradayFreshness = freshness.intraday_breadth ?? null;

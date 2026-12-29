@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowDownRight, ArrowUpRight, BarChart3, BookOpen, LineChart } from "lucide-react";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus, type DbCheckResult } from "@/lib/db";
 import { getFreshnessMap, type FreshnessRow, type StockSnapshot } from "@/lib/queries";
 import { getWatchlistSymbolSet } from "@/lib/watchlist-server";
 import {
@@ -55,7 +55,7 @@ function HeaderChrome({
   db,
   children,
 }: {
-  db: Awaited<ReturnType<typeof checkDb>>;
+  db: DbCheckResult;
   children?: React.ReactNode;
 }) {
   return (
@@ -75,7 +75,7 @@ function HeaderChrome({
 /* Landing: pick a stock                                                                    */
 /* --------------------------------------------------------------------------------------- */
 
-async function Landing({ db }: { db: Awaited<ReturnType<typeof checkDb>> }) {
+async function Landing({ db }: { db: DbCheckResult }) {
   if (!db.connected) {
     return (
       <HeaderChrome db={db}>
@@ -83,7 +83,14 @@ async function Landing({ db }: { db: Awaited<ReturnType<typeof checkDb>> }) {
       </HeaderChrome>
     );
   }
-  const top = await getTopLiquidStocks(24);
+  const top = await getTopLiquidStocks(24).catch((err: unknown): Error => (err instanceof Error ? err : new Error(String(err))));
+  if (top instanceof Error) {
+    return (
+      <HeaderChrome db={{ configured: true, connected: false, error: top.message }}>
+        <div />
+      </HeaderChrome>
+    );
+  }
   return (
     <>
       <PageHeader
@@ -813,7 +820,7 @@ function StockDetail({
 export default async function StocksPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
   const symbol = (one(sp.symbol) ?? "").trim();
-  const db = await checkDb();
+  const db = configuredDbStatus();
 
   if (!symbol) {
     return <Landing db={db} />;

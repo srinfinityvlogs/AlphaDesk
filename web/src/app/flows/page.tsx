@@ -1,4 +1,4 @@
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getFlowsPayload } from "@/lib/flows-server";
 import { fmtDateIN, fmtIstStamp } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -26,7 +26,7 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const initialTab = resolveTab(one(sp.tab));
   const period = one(sp.period) ?? null;
-  const db = await checkDb();
+  const db = configuredDbStatus();
 
   if (!db.connected) {
     return (

@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowLeftRight, IndianRupee, LayoutGrid, Orbit, Table2 } from "lucide-react";
 import type { IndicesValuationPayload, SectorBenchmarkSnapshot } from "@/lib/queries";
-import type { SectorCoverage, SectorRrgPayload } from "@/lib/sectors";
+import { rrgDaysFor, type SectorCoverage, type SectorRrgPayload } from "@/lib/sectors";
 import type { RevenueProfitPayload } from "@/lib/stocks-server";
 import { cn } from "@/lib/format";
+import { Panel } from "@/components/ui/Panel";
+import { EmptyState } from "@/components/ui/StateViews";
 import { SectorOverview } from "./SectorOverview";
 import { SectorShift } from "./SectorShift";
 import { RrgExplorer } from "./RrgExplorer";
@@ -48,7 +50,7 @@ export function SectorsView({
 }: {
   overview: SectorBenchmarkSnapshot[];
   indices: IndicesValuationPayload | null;
-  initialRrg: SectorRrgPayload;
+  initialRrg: SectorRrgPayload | null;
   coverage: SectorCoverage | null;
   sectorStatus: string | null;
   indexStatus: string | null;
@@ -57,6 +59,50 @@ export function SectorsView({
   initialRevenue?: RevenueProfitPayload | null;
 }) {
   const [tab, setTab] = useState<TabKey>(initialTab);
+  // Tabs other than the one opened first are fetched on first click instead
+  // of being server-rendered into every page load.
+  const [indicesData, setIndicesData] = useState<IndicesValuationPayload | null>(indices);
+  const [rrgData, setRrgData] = useState<SectorRrgPayload | null>(initialRrg);
+  const [revenueData, setRevenueData] = useState<RevenueProfitPayload | null>(initialRevenue);
+  const [lazyError, setLazyError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    const needsFetch =
+      (tab === "indices" && indicesData === null) ||
+      (tab === "rrg" && rrgData === null) ||
+      (tab === "revenue" && revenueData === null);
+    if (!needsFetch || lazyError) return;
+    const ctrl = new AbortController();
+    const url =
+      tab === "indices"
+        ? "/api/sectors?part=indices"
+        : tab === "rrg"
+          ? `/api/sectors/rrg?mode=sector_indices&benchmark=NIFTY_500&timeframe=daily&days=${rrgDaysFor("daily")}`
+          : "/api/sectors/revenue";
+    fetch(url, { signal: ctrl.signal })
+      .then(async (res) => {
+        const json = (await res.json()) as Record<string, unknown> & { error?: string };
+        if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+        return json;
+      })
+      .then((json) => {
+        if (tab === "indices") {
+          if (!json.indices) throw new Error("Indices data is unavailable");
+          setIndicesData(json.indices as IndicesValuationPayload);
+        } else if (tab === "rrg") setRrgData(json as unknown as SectorRrgPayload);
+        else {
+          if (!json.payload) throw new Error("Revenue & Profit data is unavailable");
+          setRevenueData(json.payload as RevenueProfitPayload);
+        }
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setLazyError(err instanceof Error ? err.message : "Could not load this tab");
+      });
+    return () => ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, indicesData, rrgData, revenueData, retryTick]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabListRef = useRef<HTMLDivElement | null>(null);
 
@@ -82,6 +128,7 @@ export function SectorsView({
   }, []);
 
   const selectTab = (key: TabKey) => {
+    setLazyError(null);
     setTab(key);
     revealTab(key);
     if (typeof window === "undefined") return;
@@ -92,7 +139,7 @@ export function SectorsView({
   };
 
   const sectorCount = overview[0]?.rows.length ?? 0;
-  const indexCount = indices?.rows.length ?? 0;
+  const indexCount = indicesData?.rows.length ?? 0;
 
   const tabs: TabDef[] = [
     {
@@ -204,15 +251,47 @@ export function SectorsView({
           <SectorOverview snapshots={overview} coverage={coverage} status={sectorStatus} />
         )}
         {tab === "shift" && <SectorShift snapshots={overview} status={sectorStatus} />}
-        {tab === "rrg" && <RrgExplorer initial={initialRrg} />}
-        {tab === "indices" && (
-          <IndicesTable
-            data={indices}
-            status={indexStatus}
-            historyStatus={indexHistoryStatus}
-          />
+        {(tab === "rrg" || tab === "indices" || tab === "revenue") &&
+        ((tab === "rrg" && rrgData === null) ||
+          (tab === "indices" && indicesData === null) ||
+          (tab === "revenue" && revenueData === null)) ? (
+          <Panel>
+            <EmptyState
+              title={lazyError ? "This tab could not be loaded" : "Loading…"}
+              message={
+                lazyError ? (
+                  <>
+                    {lazyError}{" "}
+                    <button
+                      type="button"
+                      className="font-medium text-brand underline underline-offset-2"
+                      onClick={() => {
+                        setLazyError(null);
+                        setRetryTick((t) => t + 1);
+                      }}
+                    >
+                      Retry
+                    </button>
+                  </>
+                ) : (
+                  "Fetching this tab's data."
+                )
+              }
+            />
+          </Panel>
+        ) : (
+          <>
+            {tab === "rrg" && rrgData && <RrgExplorer initial={rrgData} />}
+            {tab === "indices" && (
+              <IndicesTable
+                data={indicesData}
+                status={indexStatus}
+                historyStatus={indexHistoryStatus}
+              />
+            )}
+            {tab === "revenue" && <RevenueProfit initial={revenueData ?? EMPTY_REVENUE} />}
+          </>
         )}
-        {tab === "revenue" && <RevenueProfit initial={initialRevenue ?? EMPTY_REVENUE} />}
       </div>
     </div>
   );

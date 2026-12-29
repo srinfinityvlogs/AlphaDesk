@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getFreshnessMap, type FreshnessRow } from "@/lib/queries";
 import { getWatchlist } from "@/lib/watchlist-server";
 import type { WatchlistRow } from "@/lib/watchlist";
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Watchlist" };
 
 export default async function WatchlistPage() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
 
   if (!db.connected) {
     return (

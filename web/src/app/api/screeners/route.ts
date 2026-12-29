@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { parseCustomFilters, parsePresetIds } from "@/lib/stocks";
 import { runScreeners, runSwingScan, type SwingTimeframe } from "@/lib/stocks-server";
 
@@ -14,7 +14,7 @@ function num(v: string | null): number | undefined {
 }
 
 export async function GET(req: NextRequest) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ db, error: "Database unreachable" }, { status: 503 });
   }

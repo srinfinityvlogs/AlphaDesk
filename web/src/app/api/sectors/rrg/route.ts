@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getSectorRrg } from "@/lib/queries";
 import {
   isRrgBenchmark,
@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "days must be a number between 10 and 260." }, { status: 400 });
   }
 
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: db.error ?? "Database unreachable" }, { status: 503 });
   }

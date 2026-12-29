@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getFreshnessMap, type FreshnessRow } from "@/lib/queries";
 import { listJournalEntries } from "@/lib/journal-server";
 import { normalizeWatchSymbol } from "@/lib/watchlist";
@@ -25,7 +25,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
   const rawSymbol = one(sp.symbol);
   const defaultSymbol = rawSymbol ? normalizeWatchSymbol(rawSymbol) ?? undefined : undefined;
   const openForm = one(sp.new) === "1" && Boolean(defaultSymbol);
-  const db = await checkDb();
+  const db = configuredDbStatus();
 
   if (!db.connected) {
     return (

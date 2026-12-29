@@ -49,6 +49,22 @@ export interface DbCheckResult {
   error?: string;
 }
 
+/**
+ * Synchronous, no-round-trip DB status for read paths.
+ *
+ * Pages and read APIs used to `await checkDb()` (a `SELECT 1`) before starting
+ * their real queries, which put an extra sequential Neon round-trip in front
+ * of every page load. Use this instead and let the real query surface any
+ * connection failure through its own try/catch. `checkDb()` remains available
+ * for an explicit probe when that is the point.
+ */
+export function configuredDbStatus(): DbCheckResult {
+  if (!isDatabaseConfigured()) {
+    return { configured: false, connected: false, error: "DATABASE_URL is not set in web/.env.local" };
+  }
+  return { configured: true, connected: true };
+}
+
 export async function checkDb(): Promise<DbCheckResult> {
   if (!isDatabaseConfigured()) {
     return { configured: false, connected: false, error: "DATABASE_URL is not set in web/.env.local" };

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import {
   PresetError,
   createPreset,
@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 /** List saved custom-screener presets. `available: false` means the additive table is missing. */
 export async function GET() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }
@@ -27,7 +27,7 @@ export async function GET() {
 
 /** Save the current custom-screener filters as a named preset. */
 export async function POST(request: Request) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }

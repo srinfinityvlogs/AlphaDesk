@@ -1,4 +1,4 @@
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getEarningsData } from "@/lib/stocks-server";
 import { fmtDateIN, fmtIstStamp } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -20,7 +20,7 @@ function one(v: string | string[] | undefined): string | undefined {
 
 export default async function EarningsPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const db = await checkDb();
+  const db = configuredDbStatus();
 
   if (!db.connected) {
     return (

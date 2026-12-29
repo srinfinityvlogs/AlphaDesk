@@ -4,6 +4,7 @@
  */
 
 import { query } from "./db";
+import { cachedRead } from "./cache";
 import { getFreshnessMap, getStockSnapshot, type FreshnessRow, type StockSnapshot } from "./queries";
 import {
   SCREENER_PRESETS,
@@ -147,12 +148,12 @@ function normalizeUniverseRow(r: Record<string, unknown>): ScreenerUniverseRow {
   };
 }
 
-export async function getScreenerUniverse(minAt20: number): Promise<ScreenerUniverseRow[]> {
+async function getScreenerUniverseImpl(minAt20: number): Promise<ScreenerUniverseRow[]> {
   const rows = await query<Record<string, unknown>>(UNIVERSE_SELECT, [minAt20, MAINBOARD_SERIES]);
   return rows.map(normalizeUniverseRow);
 }
 
-export async function getScreenerMeta(): Promise<ScreenerMeta> {
+async function getScreenerMetaImpl(): Promise<ScreenerMeta> {
   const rows = await query<{
     trade_date: string | null;
     liquid_count: number;
@@ -185,7 +186,7 @@ export async function getScreenerMeta(): Promise<ScreenerMeta> {
   };
 }
 
-export async function getSparklines(
+async function getSparklinesImpl(
   stockIds: number[],
   sessions = 60,
 ): Promise<Record<number, number[]>> {
@@ -211,7 +212,7 @@ export async function getSparklines(
   return out;
 }
 
-export async function getScreenerSectors(): Promise<Array<{ sector_id: number; name: string; code: string }>> {
+async function getScreenerSectorsImpl(): Promise<Array<{ sector_id: number; name: string; code: string }>> {
   return query<{ sector_id: number; name: string; code: string }>(
     `SELECT sector_id, name, code FROM sectors ORDER BY display_order ASC, name ASC`,
   );
@@ -280,8 +281,18 @@ export async function runScreeners(opts: {
 }): Promise<ScreenersPayload> {
   const cap = opts.cap ?? ROW_CAP;
   const showAll = Boolean(opts.showAll);
+  // Fetch the universe once, at the lowest turnover floor this view needs.
+  // Presets use the at20 >= 1 universe; a custom screen with a lower (or no)
+  // floor needs the wider universe, and previously fetched both.
+  const filters = opts.filters ?? ({} as CustomFilters);
+  const floor =
+    opts.view === "custom" && filters.minAt20 !== null && filters.minAt20 !== undefined
+      ? Math.max(0, filters.minAt20)
+      : opts.view === "custom"
+        ? 0
+        : 1;
   const [universe, meta, fresh, sectors] = await Promise.all([
-    getScreenerUniverse(1),
+    getScreenerUniverse(Math.min(1, floor)),
     getScreenerMeta(),
     getFreshnessMap(),
     getScreenerSectors(),
@@ -342,12 +353,8 @@ export async function runScreeners(opts: {
     };
   }
 
-  // Custom mode: no forced turnover floor (baseline universe fetched at at20 ≥ 1, so re-fetch
-  // the full active mainboard universe when the user's floor is below ₹1 cr or unset).
-  const filters = opts.filters ?? ({} as CustomFilters);
-  const floor = filters.minAt20 !== null && filters.minAt20 !== undefined ? Math.max(0, filters.minAt20) : 0;
-  const customUniverse = floor >= 1 ? universe : await getScreenerUniverse(floor);
-  const matchedRows = applyCustomFilters(customUniverse, filters);
+  // Custom mode: the universe above was already fetched at this floor.
+  const matchedRows = applyCustomFilters(universe, filters);
   const sorted = sortScreenerRows(matchedRows);
   const sliced = showAll ? sorted : sorted.slice(0, cap);
   const rows = await attachSparklines(sliced, new Map());
@@ -611,7 +618,7 @@ function nullsLastDesc(a: number | null, b: number | null): number {
   return b - a;
 }
 
-export async function getEarningsData(params: {
+async function getEarningsDataImpl(params: {
   q?: string | null;
   sort?: string | null;
   verdict?: string | null;
@@ -1004,7 +1011,7 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
   };
 }
 
-export async function getTopLiquidStocks(
+async function getTopLiquidStocksImpl(
   limit = 24,
 ): Promise<
   Array<{ symbol: string; company_name: string; sector_name: string | null; close: number; ret_1d: number | null; rs_rank: number | null; at20_cr: number | null }>
@@ -1091,7 +1098,7 @@ export interface RevenueProfitPayload {
   computedAt: string;
 }
 
-export async function getSectorRevenueProfit(q?: string | null): Promise<RevenueProfitPayload> {
+async function getSectorRevenueProfitImpl(q?: string | null): Promise<RevenueProfitPayload> {
   const [quarterRows, fresh] = await Promise.all([
     query<{ period_end: string; fy_label: string }>(
       `
@@ -1232,3 +1239,12 @@ export async function getSectorRevenueProfit(q?: string | null): Promise<Revenue
     computedAt,
   };
 }
+
+// Cached read models (see lib/cache.ts). Personal data is never cached.
+export const getScreenerUniverse = cachedRead("getScreenerUniverse", 300, getScreenerUniverseImpl);
+export const getScreenerMeta = cachedRead("getScreenerMeta", 300, getScreenerMetaImpl);
+export const getSparklines = cachedRead("getSparklines", 300, getSparklinesImpl);
+export const getScreenerSectors = cachedRead("getScreenerSectors", 3600, getScreenerSectorsImpl);
+export const getEarningsData = cachedRead("getEarningsData", 300, getEarningsDataImpl);
+export const getTopLiquidStocks = cachedRead("getTopLiquidStocks", 300, getTopLiquidStocksImpl);
+export const getSectorRevenueProfit = cachedRead("getSectorRevenueProfit", 300, getSectorRevenueProfitImpl);

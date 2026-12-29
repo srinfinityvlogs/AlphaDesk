@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getStockDetail } from "@/lib/stocks-server";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ db, error: "Database unreachable" }, { status: 503 });
   }

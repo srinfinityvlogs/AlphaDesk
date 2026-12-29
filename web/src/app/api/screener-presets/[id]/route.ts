@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { PresetError, deletePreset, updatePreset } from "@/lib/screener-presets-server";
 
 export const dynamic = "force-dynamic";
@@ -8,7 +8,7 @@ type Ctx = { params: Promise<{ id: string }> };
 
 /** Rename a saved preset and/or replace its filters. */
 export async function PATCH(request: Request, context: Ctx) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }
@@ -48,7 +48,7 @@ export async function PATCH(request: Request, context: Ctx) {
 
 /** Delete a saved preset. */
 export async function DELETE(_request: Request, context: Ctx) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }

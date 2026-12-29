@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { ThemeError, removeCustomTheme } from "@/lib/research-server";
 
 export const dynamic = "force-dynamic";
 
 /** Remove a custom thematic basket (and its computed snapshot). Presets are protected. */
 export async function DELETE(_request: Request, context: { params: Promise<{ slug: string }> }) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }

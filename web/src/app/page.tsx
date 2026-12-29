@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowDownRight, ArrowRight, ArrowUpRight } from "lucide-react";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { listLatestReports, type ReportListItem } from "@/lib/reports-server";
 import { reportStatusMeta, reportTypeMeta, fmtReportDay } from "@/lib/reports";
 import {
@@ -111,7 +111,7 @@ function DmaRow({
 }
 
 export default async function DashboardPage() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return (
       <>
@@ -125,13 +125,29 @@ export default async function DashboardPage() {
     );
   }
 
-  const [benchmarks, breadthHistory, sectors, freshness, latestReports] = await Promise.all([
+  const data = await Promise.all([
     getBenchmarkCards(),
     getBreadthHistory(130),
     getDashboardSectorMovers(),
     getFreshnessMap(),
     listLatestReports(4).catch(() => [] as ReportListItem[]),
-  ]);
+  ]).then(
+    (v) => ({ ok: true as const, v }),
+    (err: unknown) => ({ ok: false as const, err: err instanceof Error ? err : new Error(String(err)) }),
+  );
+  if (!data.ok) {
+    return (
+      <>
+        <PageHeader
+          eyebrow="Dashboard"
+          title="Indian equities at a glance"
+          description="Benchmark closes, equal-weight market breadth and sectoral moves from the latest completed NSE session."
+        />
+        <DbDisconnected db={{ configured: true, connected: false, error: data.err.message }} />
+      </>
+    );
+  }
+  const [benchmarks, breadthHistory, sectors, freshness, latestReports] = data.v;
 
   const latest = breadthHistory.length > 0 ? breadthHistory[breadthHistory.length - 1] : null;
   const latestIndexDate = benchmarks.reduce<string | null>(

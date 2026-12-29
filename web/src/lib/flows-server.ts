@@ -4,6 +4,7 @@
  */
 
 import { query } from "./db";
+import { cachedRead } from "./cache";
 import { getFreshnessMap, type FreshnessRow } from "./queries";
 import {
   FPI_BACKTEST_INDEX_MAP,
@@ -124,7 +125,7 @@ function buildCashSegments(rows: RawCashRow[]): CashSegmentPayload[] {
   return segments;
 }
 
-export async function getCashFlowsPayload(): Promise<CashPayload> {
+async function getCashFlowsPayloadImpl(): Promise<CashPayload> {
   const [rows, freshness] = await Promise.all([
     query<RawCashRow>(`
       SELECT trade_date::text AS trade_date, category, segment,
@@ -186,7 +187,7 @@ function sectorOrder(name: string): number {
   return idx === -1 ? 900 : idx + 1;
 }
 
-export async function getFpiSectorPayload(period?: string | null): Promise<FpiSectorPayload> {
+async function getFpiSectorPayloadImpl(period?: string | null): Promise<FpiSectorPayload> {
   const periodRows = await query<{
     period_end: string;
     period_start: string;
@@ -345,7 +346,7 @@ export async function getFpiSectorPayload(period?: string | null): Promise<FpiSe
   };
 }
 
-export async function getFlowsPayload(period?: string | null): Promise<FlowsPayload> {
+async function getFlowsPayloadImpl(period?: string | null): Promise<FlowsPayload> {
   const [cash, fpi, freshness] = await Promise.all([
     getCashFlowsPayload(),
     getFpiSectorPayload(period),
@@ -360,3 +361,8 @@ export async function getFlowsPayload(period?: string | null): Promise<FlowsPayl
     },
   };
 }
+
+// Cached read models (see lib/cache.ts). Personal data is never cached.
+export const getCashFlowsPayload = cachedRead("getCashFlowsPayload", 300, getCashFlowsPayloadImpl);
+export const getFpiSectorPayload = cachedRead("getFpiSectorPayload", 300, getFpiSectorPayloadImpl);
+export const getFlowsPayload = cachedRead("getFlowsPayload", 300, getFlowsPayloadImpl);

@@ -1,5 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { query } from "./db";
+import { cachedRead } from "./cache";
 import type {
   ComebackCase,
   ComebackRow,
@@ -67,7 +68,7 @@ async function safeQuery<T extends QueryResultRow>(text: string, params: unknown
 // Data Points
 // ---------------------------------------------------------------------------
 
-export async function getDataPointDays(): Promise<{ days: DataPointDay[]; meta: StudySnapshotMeta | null }> {
+async function getDataPointDaysImpl(): Promise<{ days: DataPointDay[]; meta: StudySnapshotMeta | null }> {
   const rows = await safeQuery<RawStudyRow>(
     `SELECT ${STUDY_COLUMNS} FROM research_studies
      WHERE study_type = 'DATA_POINTS'
@@ -90,7 +91,7 @@ export interface MultibaggerStudy {
   meta: StudySnapshotMeta | null;
 }
 
-export async function getMultibaggers(): Promise<MultibaggerStudy | null> {
+async function getMultibaggersImpl(): Promise<MultibaggerStudy | null> {
   const rows = await safeQuery<RawStudyRow>(
     `SELECT ${STUDY_COLUMNS} FROM research_studies WHERE study_key = 'multibaggers' LIMIT 1`,
   );
@@ -114,7 +115,7 @@ export interface ComebackStudy {
   meta: StudySnapshotMeta | null;
 }
 
-export async function getComebacks(): Promise<ComebackStudy | null> {
+async function getComebacksImpl(): Promise<ComebackStudy | null> {
   const rows = await safeQuery<RawStudyRow>(
     `SELECT ${STUDY_COLUMNS} FROM research_studies WHERE study_key = 'comebacks' LIMIT 1`,
   );
@@ -141,7 +142,7 @@ interface RawThemeBasket {
   is_preset: boolean;
 }
 
-export async function getThemes(): Promise<{ themes: ThemeView[]; meta: StudySnapshotMeta | null }> {
+async function getThemesImpl(): Promise<{ themes: ThemeView[]; meta: StudySnapshotMeta | null }> {
   const [baskets, studies] = await Promise.all([
     safeQuery<RawThemeBasket>(
       `SELECT slug, name, description, symbols_json, is_preset
@@ -296,3 +297,9 @@ export async function removeCustomTheme(slug: string): Promise<boolean> {
   await query(`DELETE FROM research_studies WHERE study_key = $1`, [`theme:${slug}`]);
   return true;
 }
+
+// Cached read models (see lib/cache.ts). Personal data is never cached.
+export const getDataPointDays = cachedRead("getDataPointDays", 300, getDataPointDaysImpl);
+export const getMultibaggers = cachedRead("getMultibaggers", 300, getMultibaggersImpl);
+export const getComebacks = cachedRead("getComebacks", 300, getComebacksImpl);
+export const getThemes = cachedRead("getThemes", 60, getThemesImpl);

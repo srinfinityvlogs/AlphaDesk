@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, ExternalLink } from "lucide-react";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { getDataSources } from "@/lib/queries";
 import { cn, fmtDateIN, fmtIstStamp, fmtNum } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -42,7 +42,7 @@ function ClassBadges({ value }: { value: string }) {
 }
 
 export default async function DataSourcesPage() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return (
       <>
@@ -56,7 +56,20 @@ export default async function DataSourcesPage() {
     );
   }
 
-  const { sources, datasets } = await getDataSources();
+  const data = await getDataSources().catch((err: unknown): Error => (err instanceof Error ? err : new Error(String(err))));
+  if (data instanceof Error) {
+    return (
+      <>
+        <PageHeader
+          eyebrow="Reference"
+          title="Data Sources"
+          description="Every dataset in AlphaDesk cites its real origin, access method, classification (A–E) and terms of use."
+        />
+        <DbDisconnected db={{ configured: true, connected: false, error: data.message }} />
+      </>
+    );
+  }
+  const { sources, datasets } = data;
 
   return (
     <>

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import {
   getFreshnessMap,
   getIndicesValuation,
@@ -39,7 +39,7 @@ export default async function SectorsPage({
 }) {
   const sp = await searchParams;
   const initialTab = resolveTab(sp.tab);
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return (
       <>
@@ -53,13 +53,39 @@ export default async function SectorsPage({
     );
   }
 
-  const [overview, indices, initialRrg, freshness, initialRevenue] = await Promise.all([
+  // Only fetch the tab being opened. The other tabs load on first click via
+  // their APIs (see SectorsView), instead of every visit paying for the
+  // indices table, RRG trails and revenue payload up front.
+  const data = await Promise.all([
     getSectorsOverview(),
-    getIndicesValuation(),
-    getSectorRrg({ ...DEFAULT_RRG, days: rrgDaysFor(DEFAULT_RRG.timeframe) }),
+    initialTab === "indices" ? getIndicesValuation() : Promise.resolve(null),
+    initialTab === "rrg"
+      ? getSectorRrg({ ...DEFAULT_RRG, days: rrgDaysFor(DEFAULT_RRG.timeframe) })
+      : Promise.resolve(null),
     getFreshnessMap(),
-    getSectorRevenueProfit().catch(() => null),
-  ]);
+    initialTab === "revenue" ? getSectorRevenueProfit().catch(() => null) : Promise.resolve(null),
+  ]).then(
+    (v) => ({ ok: true as const, v }),
+    (err: unknown) => ({ ok: false as const, err: err instanceof Error ? err : new Error(String(err)) }),
+  );
+  if (!data.ok) {
+    return (
+      <>
+        <PageHeader
+          eyebrow="Sector Intelligence · sector_v1.0"
+          title="Where is the market's strength rotating?"
+          description="Price- and index-based sector intelligence: equal-weight stock-sector strength, 15-session rank shifts, an open Relative Rotation Graph approximation and the NSE index valuation table."
+        />
+        <DbDisconnected db={{ configured: true, connected: false, error: data.err.message }} />
+      </>
+    );
+  }
+  const [overview, fetchedIndices, initialRrg, freshness, initialRevenue] = data.v;
+  // Preserve the original empty-state rule (setup message only when neither
+  // sector metrics nor index history exist) without fetching indices on
+  // every visit: check only in the rare case the overview is empty.
+  const indices =
+    fetchedIndices ?? (overview.length === 0 ? await getIndicesValuation().catch(() => null) : null);
 
   const sectorFresh = freshness.sector_metrics ?? null;
   const indexFresh = freshness.index_daily ?? null;
@@ -111,7 +137,7 @@ export default async function SectorsPage({
         }
       />
 
-      {overview.length === 0 && indices.rows.length === 0 ? (
+      {overview.length === 0 && (indices?.rows.length ?? 0) === 0 ? (
         <Panel>
           <EmptyState
             title="No sector intelligence computed yet"
@@ -129,7 +155,7 @@ export default async function SectorsPage({
       ) : (
         <SectorsView
           overview={overview}
-          indices={indices.rows.length > 0 ? indices : null}
+          indices={indices}
           initialRrg={initialRrg}
           coverage={coverage}
           sectorStatus={sectorFresh?.status ?? null}

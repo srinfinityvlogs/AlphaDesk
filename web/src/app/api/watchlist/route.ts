@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { checkDb } from "@/lib/db";
+import { configuredDbStatus } from "@/lib/db";
 import { WatchlistError, addWatchlistSymbol, getWatchlist } from "@/lib/watchlist-server";
 
 export const dynamic = "force-dynamic";
 
 /** List every tracked symbol with its latest stored EOD quote and indicators. */
 export async function GET() {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }
@@ -23,7 +23,7 @@ export async function GET() {
 
 /** Add (or star) a symbol on the watchlist. Idempotent: an existing symbol keeps its row. */
 export async function POST(request: Request) {
-  const db = await checkDb();
+  const db = configuredDbStatus();
   if (!db.connected) {
     return NextResponse.json({ error: "Database is not reachable." }, { status: 503 });
   }

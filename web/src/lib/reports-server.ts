@@ -1,4 +1,5 @@
 import { query } from "./db";
+import { cachedRead } from "./cache";
 
 /**
  * Server-only data access for Phase 5 automated reports (`report_v1.0`).
@@ -237,7 +238,7 @@ export function isReportType(value: string | null | undefined): value is ReportT
 }
 
 /** Latest editions (one per report_type + report_date), newest report date first. */
-export async function listLatestReports(limit = 120): Promise<ReportListItem[]> {
+async function listLatestReportsImpl(limit = 120): Promise<ReportListItem[]> {
   const rows = await query<RawReportRow>(
     `SELECT ${LIST_COLUMNS}
      FROM reports
@@ -252,7 +253,7 @@ export async function listLatestReports(limit = 120): Promise<ReportListItem[]> 
   return rows.map(toListItem);
 }
 
-export async function getReportsFreshness(): Promise<ReportsFreshnessRow | null> {
+async function getReportsFreshnessImpl(): Promise<ReportsFreshnessRow | null> {
   const rows = await query<ReportsFreshnessRow>(
     `SELECT dataset_key, display_name, status,
             latest_data_date::text AS latest_data_date,
@@ -265,7 +266,7 @@ export async function getReportsFreshness(): Promise<ReportsFreshnessRow | null>
   return rows[0] ?? null;
 }
 
-export async function getReportArchive(type: ReportType | null = null): Promise<ReportArchive> {
+async function getReportArchiveImpl(type: ReportType | null = null): Promise<ReportArchive> {
   const [rows, freshness] = await Promise.all([listLatestReports(200), getReportsFreshness()]);
   const counts: Record<"ALL" | ReportType, number> = { ALL: rows.length, MORNING: 0, PRELIM: 0, FINAL: 0 };
   for (const r of rows) counts[r.report_type] = (counts[r.report_type] ?? 0) + 1;
@@ -276,7 +277,7 @@ export async function getReportArchive(type: ReportType | null = null): Promise<
   };
 }
 
-export async function getReportById(rawId: string | number): Promise<ReportReaderPayload | null> {
+async function getReportByIdImpl(rawId: string | number): Promise<ReportReaderPayload | null> {
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return null;
 
@@ -320,7 +321,7 @@ export async function getReportById(rawId: string | number): Promise<ReportReade
 }
 
 /** Latest report per slot type (used on the dashboard and API summaries). */
-export async function getLatestReportsByType(): Promise<Partial<Record<ReportType, ReportListItem>>> {
+async function getLatestReportsByTypeImpl(): Promise<Partial<Record<ReportType, ReportListItem>>> {
   const rows = await listLatestReports(60);
   const out: Partial<Record<ReportType, ReportListItem>> = {};
   for (const r of rows) {
@@ -328,3 +329,10 @@ export async function getLatestReportsByType(): Promise<Partial<Record<ReportTyp
   }
   return out;
 }
+
+// Cached read models (see lib/cache.ts). Personal data is never cached.
+export const listLatestReports = cachedRead("listLatestReports", 60, listLatestReportsImpl);
+export const getReportsFreshness = cachedRead("getReportsFreshness", 60, getReportsFreshnessImpl);
+export const getReportArchive = cachedRead("getReportArchive", 60, getReportArchiveImpl);
+export const getReportById = cachedRead("getReportById", 300, getReportByIdImpl);
+export const getLatestReportsByType = cachedRead("getLatestReportsByType", 60, getLatestReportsByTypeImpl);
