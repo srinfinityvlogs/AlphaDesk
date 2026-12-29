@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import type { IndexValuationRow, IndicesValuationPayload } from "@/lib/queries";
 import { indexSlug, ordinal, peBand } from "@/lib/sectors";
@@ -86,6 +86,12 @@ export function IndicesTable({
   const [category, setCategory] = useState<CatKey>("ALL");
   const [sortBy, setSortBy] = useState<SortKey>("default");
   const [query, setQuery] = useState("");
+  // Render only the first page of rows initially (each SSR row is ~2.5 kB of
+  // HTML and there are ~170 indices); all rows are already in the client
+  // payload, so "Show more" is instant and sorting/filtering is unaffected.
+  const PAGE = 40;
+  const [visibleCount, setVisibleCount] = useState(PAGE);
+  useEffect(() => setVisibleCount(PAGE), [category, sortBy, query]);
 
   const rows = data?.rows ?? [];
   const visible = useMemo(() => {
@@ -343,7 +349,7 @@ export function IndicesTable({
                   </td>
                 </tr>
               )}
-              {visible.map((r: IndexValuationRow) => {
+              {visible.slice(0, visibleCount).map((r: IndexValuationRow) => {
                 const shortHistory = r.ret_5y === null;
                 const band = peBand(r.pe_percentile, r.pe_history_n);
                 return (
@@ -444,6 +450,28 @@ export function IndicesTable({
             </tbody>
           </table>
         </div>
+
+        {visibleCount < visible.length && (
+          <div className="-mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setVisibleCount((v) => v + PAGE)}
+              className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+            >
+              Show {Math.min(PAGE, visible.length - visibleCount)} more indices
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibleCount(visible.length)}
+              className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+            >
+              Show all {visible.length} indices
+            </button>
+            <span className="text-[11px] text-subtle">
+              Rendering {Math.min(visibleCount, visible.length)} of {visible.length}
+            </span>
+          </div>
+        )}
 
         <Callout tone="neutral" title="Reading these index numbers">
           <ul className="list-disc space-y-1 pl-4">
