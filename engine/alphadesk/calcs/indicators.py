@@ -61,6 +61,26 @@ SWING_SETUP_NAMES: tuple[str, ...] = (
 )
 
 
+
+def _grouped(result: pd.Series) -> pd.Series:
+    """Drop the group level from a groupby rolling/ewm/expanding result.
+
+    ``groupby(...).rolling(...)`` (Cython) is several times faster than
+    ``transform(lambda s: s.rolling(...))``, which rebuilds a Series per
+    stock per indicator. Semantics are identical: windows are per-stock,
+    row-based (missing sessions are simply absent rows), min_periods counts
+    non-NaN values in the window.
+    """
+    return result.reset_index(level=0, drop=True)
+
+
+def _shift_roll(
+    series: pd.Series, keys: pd.Series, shift: int, win: int, min_periods: int, agg: str
+) -> pd.Series:
+    shifted = series.groupby(keys, sort=False).shift(shift)
+    rolled = shifted.groupby(keys, sort=False).rolling(win, min_periods=min_periods)
+    return _grouped(getattr(rolled, agg)())
+
 def compute_wilder_rsi(close: pd.Series, period: int = 14) -> pd.Series:
     """Wilder's smoothed RSI-14, safely handling flat windows."""
     delta = close.diff()
@@ -212,19 +232,19 @@ def _compute_weekly_series(
         .reset_index(drop=True)
     )
     g = w.groupby("stock_id", sort=False)
-    w["sma_10"] = g["close"].transform(lambda s: s.rolling(10, min_periods=10).mean())
-    w["sma_30"] = g["close"].transform(lambda s: s.rolling(30, min_periods=30).mean())
-    w["ema_10"] = g["close"].transform(lambda s: s.ewm(span=10, adjust=False, min_periods=10).mean())
-    w["ema_20"] = g["close"].transform(lambda s: s.ewm(span=20, adjust=False, min_periods=20).mean())
-    prior_high_12 = g["high"].transform(lambda s: s.shift(1).rolling(12, min_periods=12).max())
-    avg_vol_10 = g["volume"].transform(lambda s: s.shift(1).rolling(10, min_periods=5).mean())
-    r_high_6 = g["high"].transform(lambda s: s.rolling(6, min_periods=6).max())
-    r_low_6 = g["low"].transform(lambda s: s.rolling(6, min_periods=6).min())
-    r_mean_6 = g["close"].transform(lambda s: s.rolling(6, min_periods=6).mean())
+    w["sma_10"] = _grouped(g["close"].rolling(10, min_periods=10).mean())
+    w["sma_30"] = _grouped(g["close"].rolling(30, min_periods=30).mean())
+    w["ema_10"] = _grouped(g["close"].ewm(span=10, adjust=False, min_periods=10).mean())
+    w["ema_20"] = _grouped(g["close"].ewm(span=20, adjust=False, min_periods=20).mean())
+    prior_high_12 = _shift_roll(w["high"], w["stock_id"], 1, 12, 12, "max")
+    avg_vol_10 = _shift_roll(w["volume"], w["stock_id"], 1, 10, 5, "mean")
+    r_high_6 = _grouped(g["high"].rolling(6, min_periods=6).max())
+    r_low_6 = _grouped(g["low"].rolling(6, min_periods=6).min())
+    r_mean_6 = _grouped(g["close"].rolling(6, min_periods=6).mean())
     # Expanding weekly high, optionally seeded with the pre-window all-time high
     # (incremental recompute loads a trailing window; the seed keeps the
     # "loaded-history high" identical to a full-history computation).
-    _exp_high = g["high"].transform(lambda s: s.expanding().max())
+    _exp_high = _grouped(g["high"].expanding().max())
     _week_no = g.cumcount() + 1
     if weekly_seed:
         _seed_high = w["stock_id"].map({k: v[0] for k, v in weekly_seed.items()})
@@ -232,8 +252,8 @@ def _compute_weekly_series(
         _exp_high = np.maximum(_exp_high, _seed_high.fillna(-np.inf))
         _week_no = _week_no + _seed_weeks.astype(int)
     high_since = _exp_high.where(_week_no >= 26)
-    prior_high = g["high"].transform(lambda s: s.shift(1))
-    prior_low = g["low"].transform(lambda s: s.shift(1))
+    prior_high = g["high"].shift(1)
+    prior_low = g["low"].shift(1)
     week_ret = g["close"].pct_change() * 100.0
 
     c = w["close"]
@@ -323,7 +343,24 @@ def compute_indicators_frame(
     if prices_df.empty:
         return pd.DataFrame()
 
-    df = prices_df.sort_values(["stock_id", "trade_date"]).reset_index(drop=True).copy()
+    # The recompute price load is already ORDER BY stock_id, trade_date;
+    # sorting 900k rows again is wasted work. Cheap monotonic check first.
+    _sid = prices_df["stock_id"].to_numpy()
+    _sorted = bool(
+        len(_sid) < 2
+        or (
+            (_sid[1:] >= _sid[:-1]).all()
+            and (
+                pd.to_datetime(prices_df["trade_date"]).to_numpy()[1:]
+                >= pd.to_datetime(prices_df["trade_date"]).to_numpy()[:-1]
+            )[_sid[1:] == _sid[:-1]].all()
+        )
+    )
+    df = (
+        prices_df.reset_index(drop=True).copy()
+        if _sorted
+        else prices_df.sort_values(["stock_id", "trade_date"]).reset_index(drop=True).copy()
+    )
     df["adj_factor"] = df["adj_factor"].fillna(1.0).astype("float64")
     df["adj_close"] = df["close"].astype("float64") * df["adj_factor"]
     df["adj_open"] = df["open"].astype("float64") * df["adj_factor"]
@@ -353,29 +390,49 @@ def compute_indicators_frame(
 
     # SMAs (require full window!)
     for win in (10, 20, 50, 200):
-        df[f"sma_{win}"] = g["adj_close"].transform(lambda s, w=win: s.rolling(w, min_periods=w).mean())
+        df[f"sma_{win}"] = _grouped(g["adj_close"].rolling(win, min_periods=win).mean())
 
     # EMAs
     for span in (10, 20, 21, 50):
-        df[f"ema_{span}"] = g["adj_close"].transform(
-            lambda s, sp=span: s.ewm(span=sp, adjust=False, min_periods=sp).mean()
+        df[f"ema_{span}"] = _grouped(
+            g["adj_close"].ewm(span=span, adjust=False, min_periods=span).mean()
         )
 
-    # Wilder RSI-14
-    df["rsi_14"] = g["adj_close"].transform(lambda s: compute_wilder_rsi(s, 14))
+    # Wilder RSI-14 (grouped EWM of gains/losses; identical seeding to
+    # compute_wilder_rsi applied per stock)
+    _delta = g["adj_close"].diff()
+    _gain = _delta.clip(lower=0.0)
+    _loss = (-_delta).clip(lower=0.0)
+    _avg_gain = _grouped(
+        _gain.groupby(df["stock_id"], sort=False)
+        .ewm(alpha=1.0 / 14, adjust=False, min_periods=14)
+        .mean()
+    )
+    _avg_loss = _grouped(
+        _loss.groupby(df["stock_id"], sort=False)
+        .ewm(alpha=1.0 / 14, adjust=False, min_periods=14)
+        .mean()
+    )
+    _rsi = pd.Series(np.nan, index=df.index, dtype="float64")
+    _valid = _avg_gain.notna() & _avg_loss.notna()
+    _pos = _valid & (_avg_loss > 0)
+    _rsi.loc[_pos] = 100.0 - (100.0 / (1.0 + _avg_gain[_pos] / _avg_loss[_pos]))
+    _rsi.loc[_valid & (_avg_loss == 0) & (_avg_gain > 0)] = 100.0
+    _rsi.loc[_valid & (_avg_loss == 0) & (_avg_gain == 0)] = 50.0
+    df["rsi_14"] = _rsi
 
     # 20-day median turnover (₹ cr)
-    df["at20_cr"] = g["traded_value_cr"].transform(lambda s: s.rolling(20, min_periods=5).median())
+    df["at20_cr"] = _grouped(g["traded_value_cr"].rolling(20, min_periods=5).median())
 
     # Volume vs prior 20-session average (today excluded from the baseline)
-    avg_vol_20 = g["volume"].transform(lambda s: s.shift(1).rolling(20, min_periods=10).mean())
+    avg_vol_20 = _shift_roll(df["volume"], df["stock_id"], 1, 20, 10, "mean")
     df["vol_ratio_20"] = df["volume"] / avg_vol_20.where(avg_vol_20 > 0)
 
     # Rolling highs / lows (inclusive basis on adj_high / adj_low, requiring full window)
     # Require r_high > r_low so completely flat/suspended stocks never count as BOTH NH and NL.
     for label, win in (("1m", 21), ("3m", 63), ("6m", 126), ("52w", 252)):
-        r_high = g["adj_high"].transform(lambda s, w=win: s.rolling(w, min_periods=w).max())
-        r_low = g["adj_low"].transform(lambda s, w=win: s.rolling(w, min_periods=w).min())
+        r_high = _grouped(g["adj_high"].rolling(win, min_periods=win).max())
+        r_low = _grouped(g["adj_low"].rolling(win, min_periods=win).min())
         has_range = r_high.notna() & r_low.notna() & (r_high > r_low)
         df[f"is_nh_{label}"] = has_range & (df["adj_high"] >= r_high)
         df[f"is_nl_{label}"] = has_range & (df["adj_low"] <= r_low)
@@ -386,7 +443,7 @@ def compute_indicators_frame(
 
     # Loaded-history high (expanding max of adjusted highs, min 20 sessions). This is the
     # highest price since the start of loaded prices, NOT necessarily a lifetime high.
-    _exp_ath = g["adj_high"].transform(lambda s: s.expanding().max())
+    _exp_ath = _grouped(g["adj_high"].expanding().max())
     _sess_no = g.cumcount() + 1
     if ath_seed:
         _seed_high = df["stock_id"].map({k: v[0] for k, v in ath_seed.items()})
@@ -398,17 +455,20 @@ def compute_indicators_frame(
 
     # Base-tightness proxies: (N-session high − low) / N-session mean close × 100
     for win in (10, 30, 60):
-        r_high = g["adj_high"].transform(lambda s, w=win: s.rolling(w, min_periods=w).max())
-        r_low = g["adj_low"].transform(lambda s, w=win: s.rolling(w, min_periods=w).min())
-        r_mean = g["adj_close"].transform(lambda s, w=win: s.rolling(w, min_periods=w).mean())
+        r_high = _grouped(g["adj_high"].rolling(win, min_periods=win).max())
+        r_low = _grouped(g["adj_low"].rolling(win, min_periods=win).min())
+        r_mean = _grouped(g["adj_close"].rolling(win, min_periods=win).mean())
         df[f"range_{win}d_pct"] = (r_high - r_low) / r_mean.where(r_mean > 0) * 100.0
 
     # Cross-sectional RS rank (1–99 percentile) using IBD-style weighted returns
     df["rs_raw"] = (
         0.4 * df["ret_3m"] + 0.2 * df["ret_6m"] + 0.2 * df["ret_9m"] + 0.2 * df["ret_12m"]
     )
-    df["rs_rank"] = df.groupby("trade_date")["rs_raw"].transform(
-        lambda s: (s.rank(pct=True) * 98.0 + 1.0).round(1) if s.notna().sum() >= 20 else np.nan
+    _rs_grouped = df.groupby("trade_date")["rs_raw"]
+    df["rs_rank"] = np.where(
+        _rs_grouped.transform("count") >= 20,
+        (_rs_grouped.rank(pct=True) * 98.0 + 1.0).round(1),
+        np.nan,
     )
 
     df["stage"] = classify_stage_vectorized(df)

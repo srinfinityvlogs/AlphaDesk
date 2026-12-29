@@ -16,6 +16,8 @@ import html
 import logging
 import os
 import re
+import tempfile
+import threading
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -27,6 +29,30 @@ import requests
 from alphadesk.calendar_seed import now_ist
 
 logger = logging.getLogger(__name__)
+
+
+# yfinance keeps a SQLite tz cache; concurrent downloads (global snapshot +
+# prelim quotes run in parallel threads, each with threads=True internally)
+# contend on it and intermittently fail tickers with
+# "OperationalError('database is locked')" (observed for ^GDAXI in prod).
+# Serialize download calls and point the tz cache at a per-process temp dir
+# so a stale/locked cache in the home dir can never break a report.
+_YF_LOCK = threading.Lock()
+_YF_TZ_CACHE_SET = False
+
+
+def _yf_download(yf: Any, symbols: list[str], **kwargs: Any) -> Any:
+    global _YF_TZ_CACHE_SET
+    with _YF_LOCK:
+        if not _YF_TZ_CACHE_SET:
+            try:
+                yf.set_tz_cache_location(
+                    tempfile.mkdtemp(prefix="alphadesk-yf-tz-")
+                )
+            except Exception:  # noqa: BLE001 - older yfinance: lock alone helps
+                pass
+            _YF_TZ_CACHE_SET = True
+        return yf.download(symbols, **kwargs)
 
 
 def _verify_bundle() -> str | bool:
@@ -203,7 +229,8 @@ def fetch_global_snapshot(now: datetime | None = None) -> dict[str, Any]:
     try:
         import yfinance as yf
 
-        df = yf.download(
+        df = _yf_download(
+            yf,
             symbols,
             period="10d",
             interval="1d",
@@ -263,7 +290,8 @@ def fetch_prelim_index_quotes(
     try:
         import yfinance as yf
 
-        df = yf.download(
+        df = _yf_download(
+            yf,
             symbols,
             period="5d",
             interval="1d",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import time
@@ -143,6 +144,82 @@ def _windowed_prices_query(window_sessions: int):
         sub.c.traded_value_cr,
         sub.c.adj_factor,
     ).where(sub.c.rn <= window_sessions)
+
+
+_PRICE_COLS = (
+    "stock_id", "trade_date", "open", "high", "low", "close",
+    "prev_close", "volume", "traded_value_cr", "adj_factor",
+)
+
+
+def _read_frame_copy(conn: Connection, query: Any) -> pd.DataFrame:
+    """Load a select into a DataFrame, via COPY TO STDOUT on PostgreSQL.
+
+    pd.read_sql over psycopg builds ~900k Python tuples row-by-row; COPY
+    streams CSV that pandas parses in C (local PG: 2.9s vs 4.9s for 1M rows,
+    and fewer round-trip stalls over the Mac->Neon link). PostgreSQL prints
+    float8 in shortest round-trip form, so values are bit-identical.
+    Falls back to pd.read_sql on SQLite (tests) or any COPY failure.
+    """
+    if conn.dialect.name != "postgresql":
+        return pd.read_sql(query, conn)
+    try:
+        sql = str(query.compile(dialect=conn.dialect, compile_kwargs={"literal_binds": True}))
+        raw = conn.connection.dbapi_connection
+        buf = io.BytesIO()
+        with raw.cursor() as cur:
+            with cur.copy(f"COPY ({sql}) TO STDOUT WITH (FORMAT CSV, HEADER true)") as cp:
+                for chunk in cp:
+                    buf.write(chunk)
+        buf.seek(0)
+        df = pd.read_csv(buf, parse_dates=["trade_date"] if "trade_date" in sql else None)
+        if "trade_date" in df.columns and len(df):
+            # Match pd.read_sql's object-of-date trade_date exactly.
+            df["trade_date"] = df["trade_date"].dt.date
+        return df
+    except Exception:
+        # A failed COPY aborts the PG transaction; roll back so the
+        # fallback (and the caller's later queries) can proceed.
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return pd.read_sql(query, conn)
+
+
+def _load_prices_frame(
+    conn: Connection, full: bool
+) -> tuple[pd.DataFrame, dict[int, tuple[float, int, int]]]:
+    """Load daily_prices for recompute + ATH seed (incremental only).
+
+    When total history fits inside the incremental window (currently 377
+    sessions vs the 800 window), the row_number() window scan and the
+    ATH-seed aggregate are pure overhead — a plain ordered select returns
+    exactly the same rows and no seed is needed.
+    """
+    base = select(
+        DailyPrice.stock_id,
+        DailyPrice.trade_date,
+        DailyPrice.open,
+        DailyPrice.high,
+        DailyPrice.low,
+        DailyPrice.close,
+        DailyPrice.prev_close,
+        DailyPrice.volume,
+        DailyPrice.traded_value_cr,
+        DailyPrice.adj_factor,
+    ).order_by(DailyPrice.stock_id, DailyPrice.trade_date)
+    if full:
+        return _read_frame_copy(conn, base), {}
+    sessions = conn.execute(
+        select(func.count(func.distinct(DailyPrice.trade_date)))
+    ).scalar_one()
+    if sessions <= INCREMENTAL_WINDOW_SESSIONS:
+        return _read_frame_copy(conn, base), {}
+    windowed = _windowed_prices_query(INCREMENTAL_WINDOW_SESSIONS).order_by(
+        "stock_id", "trade_date"
+    )
+    return _read_frame_copy(conn, windowed), _ath_seed(conn, INCREMENTAL_WINDOW_SESSIONS)
 
 
 def _ath_seed(conn: Connection, window_sessions: int) -> dict[int, tuple[float, int, int]]:
@@ -1455,27 +1532,8 @@ def recompute_all_indicators_and_breadth(
         ca_earliest_ex: date | None = None
         _t = time.monotonic()
         with engine.connect() as conn:
-            if full:
-                prices_df = pd.read_sql(
-                    select(
-                        DailyPrice.stock_id,
-                        DailyPrice.trade_date,
-                        DailyPrice.open,
-                        DailyPrice.high,
-                        DailyPrice.low,
-                        DailyPrice.close,
-                        DailyPrice.prev_close,
-                        DailyPrice.volume,
-                        DailyPrice.traded_value_cr,
-                        DailyPrice.adj_factor,
-                    ),
-                    conn,
-                )
-            else:
-                prices_df = pd.read_sql(
-                    _windowed_prices_query(INCREMENTAL_WINDOW_SESSIONS), conn
-                )
-                ath_seed = _ath_seed(conn, INCREMENTAL_WINDOW_SESSIONS)
+            prices_df, ath_seed = _load_prices_frame(conn, full)
+            if not full:
                 # Corporate-action safety: a verified split/bonus/rights with a
                 # recent ex-date restates adj_factor for all earlier rows, so
                 # stored indicator rows for that stock (hot window) and breadth/
