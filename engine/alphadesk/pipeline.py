@@ -91,6 +91,94 @@ IST = ZoneInfo("Asia/Kolkata")
 
 logger = logging.getLogger(__name__)
 
+# --- Incremental recompute (Batch B) -------------------------------------------
+# Longest finite lookbacks: 252 sessions (ret_12m / 52w highs / RS rank),
+# 200DMA, weekly 30W SMA (~150 sessions), RRG daily 50SMA+15EMA.
+# Recursive EMA-50 / Wilder RSI need warm-up beyond that: with ~790 buffer
+# sessions before the first written session, EMA-50 seed weight is
+# (1-2/51)^790 ~= 3e-14 and RSI seed weight (13/14)^790 ~= 4e-25, i.e. exact
+# at stored 4dp precision. All-time aggregates (pct_from_ath, weekly
+# loaded-history high) are seeded from a SQL aggregate over pre-window rows,
+# so the window never truncates them.
+INCREMENTAL_WINDOW_SESSIONS = 800  # per-stock trailing rows loaded
+INCREMENTAL_MIN_WRITE_SESSIONS = 5  # sessions upserted per incremental run
+
+
+def _phase_log(phase: str, started: float, rows: int | None = None) -> None:
+    msg = f"  [recompute] {phase}: {time.monotonic() - started:.2f}s"
+    if rows is not None:
+        msg += f" ({rows:,} rows)"
+    print(msg, flush=True)
+
+
+def _windowed_prices_query(window_sessions: int):
+    """DailyPrice select restricted to each stock's trailing ``window_sessions`` rows."""
+    rn = (
+        func.row_number()
+        .over(partition_by=DailyPrice.stock_id, order_by=DailyPrice.trade_date.desc())
+        .label("rn")
+    )
+    sub = select(
+        DailyPrice.stock_id,
+        DailyPrice.trade_date,
+        DailyPrice.open,
+        DailyPrice.high,
+        DailyPrice.low,
+        DailyPrice.close,
+        DailyPrice.prev_close,
+        DailyPrice.volume,
+        DailyPrice.traded_value_cr,
+        DailyPrice.adj_factor,
+        rn,
+    ).subquery()
+    return select(
+        sub.c.stock_id,
+        sub.c.trade_date,
+        sub.c.open,
+        sub.c.high,
+        sub.c.low,
+        sub.c.close,
+        sub.c.prev_close,
+        sub.c.volume,
+        sub.c.traded_value_cr,
+        sub.c.adj_factor,
+    ).where(sub.c.rn <= window_sessions)
+
+
+def _ath_seed(conn: Connection, window_sessions: int) -> dict[int, tuple[float, int, int]]:
+    """Per-stock (all-time adj high, sessions, ~weeks) over rows older than the window.
+
+    Weeks are approximated as sessions//5 capped at 26: only the >=26-week
+    eligibility threshold uses it, and written sessions sit ~790 sessions
+    into the window, so the approximation cannot flip eligibility there.
+    Returns {} when no stock has pre-window history (window == full history).
+    """
+    rn = (
+        func.row_number()
+        .over(partition_by=DailyPrice.stock_id, order_by=DailyPrice.trade_date.desc())
+        .label("rn")
+    )
+    sub = select(
+        DailyPrice.stock_id,
+        (DailyPrice.high * DailyPrice.adj_factor).label("adj_high"),
+        rn,
+    ).subquery()
+    rows = conn.execute(
+        select(
+            sub.c.stock_id,
+            func.max(sub.c.adj_high),
+            func.count(),
+        )
+        .where(sub.c.rn > window_sessions)
+        .group_by(sub.c.stock_id)
+    ).all()
+    return {
+        int(sid): (float(ath), int(cnt), min(26, int(cnt) // 5))
+        for sid, ath, cnt in rows
+        if ath is not None
+    }
+
+
 DEFAULT_DATA_SOURCES = [
     {
         "code": "NSE_EQUITY_MASTER",
@@ -813,7 +901,14 @@ def ingest_single_trading_day(
     return "SUCCESS"
 
 
-def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[str, Any]:
+def recompute_sector_intelligence(
+    engine: Engine,
+    settings: Settings,
+    full: bool = False,
+    write_sessions: int = INCREMENTAL_MIN_WRITE_SESSIONS,
+    write_from: date | None = None,
+    shared_prices: pd.DataFrame | None = None,
+) -> dict[str, Any]:
     """Compute Sector Overview metrics, Sectoral Shift ranks and RRG approximations.
 
     Writes:
@@ -857,21 +952,49 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
                 ),
                 conn,
             )
-            prices_df = pd.read_sql(
-                select(
-                    DailyPrice.stock_id,
-                    DailyPrice.trade_date,
-                    (DailyPrice.close * DailyPrice.adj_factor).label("adj_close"),
+            _t = time.monotonic()
+            if shared_prices is not None and not full:
+                # Frame shared from the indicators recompute (same window);
+                # restrict to mapped members so the calendar matches a
+                # standalone sector run.
+                member_ids = set(members_df["stock_id"].astype(int).tolist())
+                prices_df = shared_prices[shared_prices["stock_id"].isin(member_ids)][
+                    ["stock_id", "trade_date", "adj_close"]
+                ].copy()
+            elif full:
+                prices_df = pd.read_sql(
+                    select(
+                        DailyPrice.stock_id,
+                        DailyPrice.trade_date,
+                        (DailyPrice.close * DailyPrice.adj_factor).label("adj_close"),
+                    )
+                    .join(Stock, Stock.stock_id == DailyPrice.stock_id)
+                    .where(
+                        Stock.is_active.is_(True),
+                        Stock.sector_id.is_not(None),
+                        Stock.series.in_(settings.breadth.mainboard_series),
+                        Stock.is_etf_or_reit.is_(False),
+                    ),
+                    conn,
                 )
-                .join(Stock, Stock.stock_id == DailyPrice.stock_id)
-                .where(
-                    Stock.is_active.is_(True),
-                    Stock.sector_id.is_not(None),
-                    Stock.series.in_(settings.breadth.mainboard_series),
-                    Stock.is_etf_or_reit.is_(False),
-                ),
-                conn,
-            )
+            else:
+                _wq = _windowed_prices_query(INCREMENTAL_WINDOW_SESSIONS).subquery()
+                prices_df = pd.read_sql(
+                    select(
+                        _wq.c.stock_id,
+                        _wq.c.trade_date,
+                        (_wq.c.close * _wq.c.adj_factor).label("adj_close"),
+                    )
+                    .join(Stock, Stock.stock_id == _wq.c.stock_id)
+                    .where(
+                        Stock.is_active.is_(True),
+                        Stock.sector_id.is_not(None),
+                        Stock.series.in_(settings.breadth.mainboard_series),
+                        Stock.is_etf_or_reit.is_(False),
+                    ),
+                    conn,
+                )
+            _phase_log("sectors load_prices", _t, len(prices_df))
             anomalies = conn.execute(
                 select(CorporateAction.stock_id, CorporateAction.ex_date).where(
                     CorporateAction.action_type == "ANOMALY_REVIEW",
@@ -911,12 +1034,17 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
                 if str(r.category) in ("SECTORAL", "BROAD") and str(r.symbol) != "INDIA_VIX"
             ]
             needed_ids = sorted(set(bench_ids + rrg_entity_ids)) or [-1]
-            hist_df = pd.read_sql(
-                select(IndexDaily.index_id, IndexDaily.trade_date, IndexDaily.close).where(
-                    IndexDaily.index_id.in_(needed_ids)
-                ),
-                conn,
+            _hist_q = select(IndexDaily.index_id, IndexDaily.trade_date, IndexDaily.close).where(
+                IndexDaily.index_id.in_(needed_ids)
             )
+            if not full:
+                # 800-session stock window + ~2y index warm-up for RRG EMA seeding.
+                _latest_px = conn.execute(select(func.max(DailyPrice.trade_date))).scalar_one_or_none()
+                if _latest_px is not None:
+                    _hist_q = _hist_q.where(
+                        IndexDaily.trade_date >= _latest_px - timedelta(days=1700)
+                    )
+            hist_df = pd.read_sql(_hist_q, conn)
 
         bench_series_by_symbol: dict[str, pd.Series] = {}
         series_by_index: dict[int, pd.Series] = {}
@@ -974,6 +1102,57 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
             ret_4w_sessions=cfg.ret_4w_sessions,
         )
 
+        # Incremental write window: only the last ``write_sessions`` calendar
+        # sessions are upserted (plus rank-change buffer rows computed but
+        # not written). Full mode writes everything, as before.
+        if full:
+            write_start = calendar[0].date()
+            rank_buffer_start = write_start
+        else:
+            _ws_idx = max(0, len(calendar) - max(1, write_sessions))
+            write_start = write_from or calendar[_ws_idx].date()
+            rank_buffer_start = calendar[max(0, _ws_idx - 20)].date()
+            # Composite closes are chained from 100 at the calendar start, so a
+            # windowed calendar rescales each sector's level by a constant.
+            # RS-Ratio/Momentum are scale-invariant, but the stored ``rs``
+            # level is not: rescale composites to the full-history level using
+            # a stored RS anchor ~100 sessions before the write window.
+            _anchor = calendar[max(0, _ws_idx - 100)].date()
+            _anchor_bench_sym = next((b for b in cfg.benchmarks if b in bench_series_by_symbol), None)
+            if _anchor_bench_sym is not None and bench_series_by_symbol[_anchor_bench_sym].index.min() <= pd.Timestamp(_anchor):
+                _bench_close_anchor = bench_series_by_symbol[_anchor_bench_sym].get(pd.Timestamp(_anchor))
+                if _bench_close_anchor:
+                    with engine.connect() as _conn:
+                        _stored = _conn.execute(
+                            select(SectorMetricsDaily.sector_id, SectorMetricsDaily.rs).where(
+                                SectorMetricsDaily.trade_date == _anchor,
+                                SectorMetricsDaily.timeframe == "daily",
+                                SectorMetricsDaily.benchmark_index_id == symbol_to_id[_anchor_bench_sym],
+                                SectorMetricsDaily.rs.is_not(None),
+                            )
+                        ).all()
+                    _comp_anchor = composites[pd.to_datetime(composites["trade_date"]) == pd.Timestamp(_anchor)]
+                    _comp_close = {
+                        int(r.sector_id): float(r.close) for r in _comp_anchor.itertuples(index=False)
+                    }
+                    _scales = {
+                        int(sid): (float(rs) * float(_bench_close_anchor) / 100.0) / _comp_close[int(sid)]
+                        for sid, rs in _stored
+                        if int(sid) in _comp_close and _comp_close[int(sid)] > 0
+                    }
+                    if _scales:
+                        composites["close"] = composites["close"] * composites["sector_id"].map(_scales).fillna(1.0)
+                        print(
+                            f"  [recompute] sectors composite rescaled for {len(_scales)} sectors "
+                            f"(anchor {_anchor})",
+                            flush=True,
+                        )
+        print(
+            f"  [recompute] sectors mode={'full' if full else 'incremental'} "
+            f"calendar_sessions={len(calendar)} write_from={write_start}",
+            flush=True,
+        )
+
         composite_by_sector: dict[int, pd.DataFrame] = {}
         for sid, g in composites.groupby("sector_id", sort=True):
             cg = g.sort_values("trade_date").set_index(pd.to_datetime(g["trade_date"]))
@@ -993,6 +1172,11 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
                         continue
                     for ts, r in rrg.iterrows():
                         if ts not in comp.index:
+                            continue
+                        _ts_date = ts.date() if hasattr(ts, "date") else ts
+                        if tf == "daily" and _ts_date < rank_buffer_start:
+                            continue
+                        if tf == "weekly" and _ts_date < write_start - timedelta(days=7):
                             continue
                         c = comp.loc[ts]
                         metric_rows.append(
@@ -1046,6 +1230,15 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
             metrics_df = add_rank_positions_and_shift(
                 pd.DataFrame(metric_rows), rank_change_sessions=cfg.rank_change_sessions
             )
+            if not full:
+                _keep = (
+                    ((metrics_df["timeframe"] == "daily") & (metrics_df["trade_date"] >= write_start))
+                    | (
+                        (metrics_df["timeframe"] == "weekly")
+                        & (metrics_df["trade_date"] >= write_start - timedelta(days=7))
+                    )
+                )
+                metrics_df = metrics_df[_keep]
             sector_records = [
                 to_db_record(rec, int_cols=int_cols, float_cols=float_cols)
                 for rec in metrics_df.to_dict(orient="records")
@@ -1077,6 +1270,9 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
                     if rrg.empty:
                         continue
                     for ts, r in rrg.iterrows():
+                        _ts_date = ts.date() if hasattr(ts, "date") else ts
+                        if not full and _ts_date < write_start - timedelta(days=7):
+                            continue
                         index_records.append(
                             {
                                 "index_id": int(idx_id),
@@ -1211,8 +1407,28 @@ def recompute_sector_intelligence(engine: Engine, settings: Settings) -> dict[st
         raise
 
 
-def recompute_all_indicators_and_breadth(engine: Engine, settings: Settings) -> dict[str, Any]:
-    """Recompute adjusted indicators, breadth, and Phase 2 sector intelligence."""
+def recompute_all_indicators_and_breadth(
+    engine: Engine,
+    settings: Settings,
+    full: bool = False,
+    write_sessions: int | None = None,
+    new_sessions: int = 0,
+) -> dict[str, Any]:
+    """Recompute adjusted indicators, breadth, and Phase 2 sector intelligence.
+
+    Incremental (default): load each stock's trailing
+    ``INCREMENTAL_WINDOW_SESSIONS`` rows, seed all-time aggregates from SQL,
+    and upsert only the last ``write_sessions`` sessions (default
+    max(5, new_sessions + 2)). ``full=True`` restores the historical
+    load-everything / rewrite-hot-window behavior exactly.
+    """
+    if write_sessions is None:
+        write_sessions = max(INCREMENTAL_MIN_WRITE_SESSIONS, new_sessions + 2)
+    print(
+        f"  [recompute] mode={'full' if full else 'incremental'} "
+        f"window_sessions={INCREMENTAL_WINDOW_SESSIONS} write_sessions={write_sessions}",
+        flush=True,
+    )
     t0 = time.monotonic()
     with engine.begin() as conn:
         src_calc = _get_source_id(conn, "ALPHADESK_BREADTH_ENGINE")
@@ -1222,23 +1438,62 @@ def recompute_all_indicators_and_breadth(engine: Engine, settings: Settings) -> 
         with engine.begin() as conn:
             apply_verified_corporate_actions(conn)  # safe no-op if none yet
 
+        ath_seed: dict[int, tuple[float, int, int]] = {}
+        ca_affected_stocks: set[int] = set()
+        ca_earliest_ex: date | None = None
+        _t = time.monotonic()
         with engine.connect() as conn:
-            # Load prices cleanly via SQLAlchemy into pandas
-            prices_df = pd.read_sql(
-                select(
-                    DailyPrice.stock_id,
-                    DailyPrice.trade_date,
-                    DailyPrice.open,
-                    DailyPrice.high,
-                    DailyPrice.low,
-                    DailyPrice.close,
-                    DailyPrice.prev_close,
-                    DailyPrice.volume,
-                    DailyPrice.traded_value_cr,
-                    DailyPrice.adj_factor,
-                ),
-                conn,
-            )
+            if full:
+                prices_df = pd.read_sql(
+                    select(
+                        DailyPrice.stock_id,
+                        DailyPrice.trade_date,
+                        DailyPrice.open,
+                        DailyPrice.high,
+                        DailyPrice.low,
+                        DailyPrice.close,
+                        DailyPrice.prev_close,
+                        DailyPrice.volume,
+                        DailyPrice.traded_value_cr,
+                        DailyPrice.adj_factor,
+                    ),
+                    conn,
+                )
+            else:
+                prices_df = pd.read_sql(
+                    _windowed_prices_query(INCREMENTAL_WINDOW_SESSIONS), conn
+                )
+                ath_seed = _ath_seed(conn, INCREMENTAL_WINDOW_SESSIONS)
+                # Corporate-action safety: a verified split/bonus/rights with a
+                # recent ex-date restates adj_factor for all earlier rows, so
+                # stored indicator rows for that stock (hot window) and breadth/
+                # sector rows from the ex-date onward must be rewritten even
+                # though they are outside the last-N write window. Older
+                # ex-dates were handled when they were recent; manually
+                # verifying an old action requires `recompute --full`.
+                _latest_px = conn.execute(
+                    select(func.max(DailyPrice.trade_date))
+                ).scalar_one_or_none()
+                if _latest_px is not None:
+                    _ca_rows = conn.execute(
+                        select(CorporateAction.stock_id, CorporateAction.ex_date).where(
+                            CorporateAction.verified.is_(True),
+                            CorporateAction.action_type.in_(("SPLIT", "BONUS", "RIGHTS")),
+                            CorporateAction.ex_date > _latest_px - timedelta(days=45),
+                            CorporateAction.ex_date <= _latest_px,
+                        )
+                    ).all()
+                    ca_affected_stocks = {int(r[0]) for r in _ca_rows}
+                    if _ca_rows:
+                        ca_earliest_ex = min(r[1] for r in _ca_rows)
+                        print(
+                            f"  [recompute] corporate-action widening: "
+                            f"{len(ca_affected_stocks)} stock(s), earliest ex-date "
+                            f"{ca_earliest_ex}; rewriting their hot-window indicators "
+                            f"and breadth/sector rows from ex-date",
+                            flush=True,
+                        )
+            _phase_log("load_prices", _t, len(prices_df))
             stock_meta = pd.read_sql(
                 select(
                     Stock.stock_id,
@@ -1269,13 +1524,36 @@ def recompute_all_indicators_and_breadth(engine: Engine, settings: Settings) -> 
         # Breadth/indicator universe = active EQUITY_L mainboard stocks (EQ/BE/BZ), excluding
         # ETFs/REITs and inactive stubs that are not in the current equity master.
         active_ids = set(stock_meta.loc[stock_meta["is_active"].fillna(False), "stock_id"].tolist())
-        ind_df = compute_indicators_frame(prices_df[prices_df["stock_id"].isin(active_ids)].copy())
-        breadth_rows = compute_breadth_rows(ind_df, stock_meta, index_df, cfg=settings.breadth)
+        _t = time.monotonic()
+        ind_df = compute_indicators_frame(
+            prices_df[prices_df["stock_id"].isin(active_ids)].copy(),
+            ath_seed=ath_seed or None,
+        )
+        _phase_log("indicators", _t, len(ind_df))
 
-        # Keep only trailing indicator_hot_sessions inside Postgres to respect Neon 1 GB free ceiling
         all_dates = sorted(ind_df["trade_date"].unique())
+        # Keep only trailing indicator_hot_sessions inside Postgres to respect Neon 1 GB free ceiling
         keep_dates = set(all_dates[-settings.breadth.indicator_hot_sessions :])
-        hot_ind = ind_df[ind_df["trade_date"].isin(keep_dates)].copy()
+        if full:
+            write_dates = set(all_dates)
+            hot_ind = ind_df[ind_df["trade_date"].isin(keep_dates)].copy()
+        else:
+            write_dates = set(all_dates[-write_sessions:])
+            if ca_earliest_ex is not None:
+                write_dates |= {d for d in all_dates if d >= ca_earliest_ex}
+            hot_ind = ind_df[
+                ind_df["trade_date"].isin(write_dates)
+                | (
+                    ind_df["stock_id"].isin(ca_affected_stocks)
+                    & ind_df["trade_date"].isin(keep_dates)
+                )
+            ].copy()
+        _t = time.monotonic()
+        # Breadth for a date depends only on that date's indicator rows, so
+        # incremental mode aggregates just the sessions being written.
+        breadth_input = ind_df if full else ind_df[ind_df["trade_date"].isin(write_dates)]
+        breadth_rows = compute_breadth_rows(breadth_input, stock_meta, index_df, cfg=settings.breadth)
+        _phase_log("breadth", _t, len(breadth_rows))
 
         def _py_num(v: Any) -> float | None:
             if v is None or (isinstance(v, float) and (np.isnan(v) or np.isinf(v))):
@@ -1356,6 +1634,7 @@ def recompute_all_indicators_and_breadth(engine: Engine, settings: Settings) -> 
                 }
             )
 
+        _t_upsert = time.monotonic()
         with engine.begin() as conn:
             # Prune indicators older than hot window
             if keep_dates:
@@ -1414,7 +1693,7 @@ def recompute_all_indicators_and_breadth(engine: Engine, settings: Settings) -> 
                 latest_data_date=latest_price_dt,
                 row_count=price_cnt,
                 warning_count=anomaly_cnt,
-                details={"sessions_loaded": len(all_dates)},
+                details={"sessions_loaded": len(all_dates), "mode": "full" if full else "incremental"},
                 succeeded=True,
             )
             _update_freshness(
@@ -1440,22 +1719,88 @@ def recompute_all_indicators_and_breadth(engine: Engine, settings: Settings) -> 
                 _infer_eod_freshness_label(latest_b_dt),
                 "Post-Bhavcopy daily",
                 latest_data_date=latest_b_dt,
-                row_count=len(breadth_rows),
+                row_count=int(
+                    conn.execute(select(func.count()).select_from(MarketBreadthDaily)).scalar_one()
+                ),
                 warning_count=anomaly_cnt,
                 details={"formula_version": settings.breadth.formula_version, "hot_indicator_days": len(keep_dates)},
                 succeeded=True,
             )
             _log_run_end(conn, run_id, t0, "SUCCESS", rows_in=len(prices_df), rows_upserted=b_up + i_up)
+        _phase_log("upsert_indicators+breadth", _t_upsert, b_up + i_up)
 
         try:
-            sector_res = recompute_sector_intelligence(engine, settings)
+            _t = time.monotonic()
+            _shared = None
+            if not full:
+                _shared = prices_df[["stock_id", "trade_date"]].copy()
+                _shared["adj_close"] = (
+                    prices_df["close"].astype("float64")
+                    * prices_df["adj_factor"].fillna(1.0).astype("float64")
+                )
+            sector_res = recompute_sector_intelligence(
+                engine,
+                settings,
+                full=full,
+                write_sessions=write_sessions,
+                write_from=ca_earliest_ex if not full else None,
+                shared_prices=_shared,
+            )
+            _phase_log("sectors", _t, sector_res.get("sector_rows", 0) + sector_res.get("index_rrg_rows", 0))
         except Exception as exc:  # breadth results are stored; sector failure is visible in Data Health
             logger.exception("recompute_sector_intelligence failed after breadth recompute")
             sector_res = {"sector_rows": 0, "index_rrg_rows": 0, "error": str(exc)}
 
         try:
-            pm_res = recompute_result_derivatives(engine)
-            sf_res = recompute_sector_fundamentals(engine, settings)
+            _t = time.monotonic()
+            # Skip the chained fundamentals recompute when nothing it depends
+            # on changed since the last successful breadth recompute: no
+            # result rows updated, no recent filing still awaiting its
+            # post-result move, and no corporate-action restatement.
+            # Sector-mapping changes (seed-master) are not detectable here;
+            # `recompute-fundamentals` / `recompute --full` force it.
+            _skip_fundamentals = False
+            if not full and not ca_affected_stocks:
+                with engine.connect() as _conn:
+                    _prev_ok = _conn.execute(
+                        select(IngestionRun.finished_at)
+                        .where(
+                            IngestionRun.job_name == "recompute_breadth",
+                            IngestionRun.run_id != run_id,
+                            IngestionRun.status == "SUCCESS",
+                            IngestionRun.finished_at.is_not(None),
+                        )
+                        .order_by(IngestionRun.finished_at.desc())
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    if _prev_ok is not None:
+                        _new_results = int(
+                            _conn.execute(
+                                select(func.count())
+                                .select_from(FinancialResult)
+                                .where(FinancialResult.updated_at > _prev_ok)
+                            ).scalar_one()
+                        )
+                        _pending_moves = int(
+                            _conn.execute(
+                                select(func.count())
+                                .select_from(FinancialResult)
+                                .where(
+                                    FinancialResult.filed_at.is_not(None),
+                                    FinancialResult.post_move_pct.is_(None),
+                                    FinancialResult.filed_at > _prev_ok - timedelta(days=10),
+                                )
+                            ).scalar_one()
+                        )
+                        _skip_fundamentals = _new_results == 0 and _pending_moves == 0
+            if _skip_fundamentals:
+                print("  [recompute] fundamentals: skipped (no new results)", flush=True)
+                pm_res = {"results": 0, "updated": 0, "skipped": True}
+                sf_res = {"sector_fundamental_rows": 0, "skipped": True}
+            else:
+                pm_res = recompute_result_derivatives(engine)
+                sf_res = recompute_sector_fundamentals(engine, settings)
+            _phase_log("fundamentals", _t)
         except Exception as exc:  # indicators stay stored; fundamentals failure is visible in Data Health
             logger.exception("fundamentals recompute failed after breadth recompute")
             pm_res = {"results": 0, "updated": 0}
@@ -1547,7 +1892,7 @@ def run_backfill(
 
     recompute_res: dict[str, Any] = {}
     if recompute:
-        recompute_res = recompute_all_indicators_and_breadth(engine, settings)
+        recompute_res = recompute_all_indicators_and_breadth(engine, settings, full=True)
 
     counts["corporate_actions_synced"] = int(actions_res.get("rows_upserted") or 0)
     counts["corporate_action_splits"] = int(actions_res.get("splits") or 0)

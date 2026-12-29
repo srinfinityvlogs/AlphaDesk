@@ -224,7 +224,7 @@ What each line does and why the order matters:
 
 | IST | Days | Command | Notes |
 |---|---|---|---|
-| 19:30 | Mon–Fri | `alphadesk daily` | NSE EOD + delivery + index snapshot + recompute (`ind_v1.1`, breadth, sectors, fundamentals). Holiday-gated; 7-day catch-up lookback. |
+| 19:30 | Mon–Fri | `alphadesk daily` | NSE EOD + delivery + index snapshot + incremental recompute (`ind_v1.1`, breadth, sectors, fundamentals; last-N sessions upserted, `--full` for a full rebuild). Holiday-gated; 7-day catch-up lookback. |
 | 19:45 | Mon–Fri | `alphadesk sync-flows` | NSE FII/DII latest session + Upstox `NSE_CASH` + new NSDL FPI fortnight + `flow_v1.0`. Must finish before `alert-health` checks flows freshness. |
 | 19:50 | Mon–Fri | `alphadesk alert-health` | `ops_v1.0` health checks → Telegram digest **only when issues are new/changed** (see §3B). Logs to `data/health_cron.log`; state in `dataset_freshness.ops_health`. |
 | 10:00 | Sat | `alphadesk backup` | Writes `data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`, prunes to the last 7, logs `backup` run + `ops_backups` freshness (see §3B). |

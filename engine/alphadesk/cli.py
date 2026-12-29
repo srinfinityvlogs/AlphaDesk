@@ -110,11 +110,14 @@ def main() -> None:
 
     p_daily = sub.add_parser("daily", help="Catch up missing recent trading days and recompute breadth")
     p_daily.add_argument("--days", type=int, default=7, help="Lookback calendar days to catch up (for wake-from-sleep)")
+    p_daily.add_argument("--full", action="store_true", help="Full recompute (load all history, rewrite hot window) instead of incremental last-N sessions")
 
-    sub.add_parser("recompute", help="Recompute indicators, market breadth & sector intelligence from stored data")
+    p_recompute = sub.add_parser("recompute", help="Recompute indicators, market breadth & sector intelligence from stored data (incremental by default)")
+    p_recompute.add_argument("--full", action="store_true", help="Full recompute (load all history, rewrite hot window) instead of incremental last-N sessions")
 
     p_resec = sub.add_parser("recompute-sectors", help="Recompute Phase 2 sector metrics, ranks & RRG only")
     p_resec.add_argument("--no-init", action="store_true", help="Skip schema ensure")
+    p_resec.add_argument("--full", action="store_true", help="Full recompute instead of incremental last-N sessions")
 
     p_bidx = sub.add_parser("backfill-indices", help="Backfill official Nifty Indices OHLC history (default 6Y, 33 core indices)")
     p_bidx.add_argument("--years", type=int, default=6)
@@ -288,6 +291,7 @@ def main() -> None:
         today = now_ist().date()
         start = today - timedelta(days=args.days)
         ran_any = False
+        new_sessions = 0
         cur = start
         while cur <= today:
             if cur == today and now_ist().hour < 18:
@@ -302,10 +306,13 @@ def main() -> None:
             )
             if status == "SUCCESS":
                 ran_any = True
+                new_sessions += 1
             print(f"{cur}: {status}")
             cur += timedelta(days=1)
         if ran_any:
-            res = recompute_all_indicators_and_breadth(engine, settings)
+            res = recompute_all_indicators_and_breadth(
+                engine, settings, full=args.full, new_sessions=new_sessions
+            )
             print(f"Recomputed: {res}")
         else:
             # Nothing ingested — leave the web cache warm.
@@ -313,13 +320,13 @@ def main() -> None:
 
     elif args.cmd == "recompute":
         init_schema(engine)
-        res = recompute_all_indicators_and_breadth(engine, settings)
+        res = recompute_all_indicators_and_breadth(engine, settings, full=args.full)
         print(f"Recomputed: {res}")
 
     elif args.cmd == "recompute-sectors":
         if not args.no_init:
             init_schema(engine)
-        res = recompute_sector_intelligence(engine, settings)
+        res = recompute_sector_intelligence(engine, settings, full=args.full)
         print(f"Recomputed sectors: {res}")
 
     elif args.cmd == "backfill-indices":

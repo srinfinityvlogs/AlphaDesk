@@ -180,7 +180,10 @@ def _compute_daily_setup_flags(df: pd.DataFrame) -> pd.Series:
     )
 
 
-def _compute_weekly_series(df: pd.DataFrame) -> pd.DataFrame:
+def _compute_weekly_series(
+    df: pd.DataFrame,
+    weekly_seed: dict[int, tuple[float, int]] | None = None,
+) -> pd.DataFrame:
     """Aggregate daily adjusted bars into Friday-anchored weekly bars per stock."""
     tmp = pd.DataFrame(
         {
@@ -218,7 +221,17 @@ def _compute_weekly_series(df: pd.DataFrame) -> pd.DataFrame:
     r_high_6 = g["high"].transform(lambda s: s.rolling(6, min_periods=6).max())
     r_low_6 = g["low"].transform(lambda s: s.rolling(6, min_periods=6).min())
     r_mean_6 = g["close"].transform(lambda s: s.rolling(6, min_periods=6).mean())
-    high_since = g["high"].transform(lambda s: s.expanding(min_periods=26).max())
+    # Expanding weekly high, optionally seeded with the pre-window all-time high
+    # (incremental recompute loads a trailing window; the seed keeps the
+    # "loaded-history high" identical to a full-history computation).
+    _exp_high = g["high"].transform(lambda s: s.expanding().max())
+    _week_no = g.cumcount() + 1
+    if weekly_seed:
+        _seed_high = w["stock_id"].map({k: v[0] for k, v in weekly_seed.items()})
+        _seed_weeks = w["stock_id"].map({k: v[1] for k, v in weekly_seed.items()}).fillna(0)
+        _exp_high = np.maximum(_exp_high, _seed_high.fillna(-np.inf))
+        _week_no = _week_no + _seed_weeks.astype(int)
+    high_since = _exp_high.where(_week_no >= 26)
     prior_high = g["high"].transform(lambda s: s.shift(1))
     prior_low = g["low"].transform(lambda s: s.shift(1))
     week_ret = g["close"].pct_change() * 100.0
@@ -254,9 +267,12 @@ def _compute_weekly_series(df: pd.DataFrame) -> pd.DataFrame:
     return w[["stock_id", "week_end", "weekly_setup_flags", "is_weekly_inside"]]
 
 
-def _attach_weekly_flags(df: pd.DataFrame) -> pd.DataFrame:
+def _attach_weekly_flags(
+    df: pd.DataFrame,
+    weekly_seed: dict[int, tuple[float, int]] | None = None,
+) -> pd.DataFrame:
     """Map weekly flags onto daily rows (completed week + current partial week forward-filled)."""
-    w = _compute_weekly_series(df)
+    w = _compute_weekly_series(df, weekly_seed=weekly_seed)
     w = w.rename(columns={"week_end": "_dt"})
     # Sentinel () marks a completed week with no setups so ffill does not leak prior flags.
     w["weekly_setup_flags"] = w["weekly_setup_flags"].apply(lambda v: list(v) if v is not None else ())
@@ -290,11 +306,19 @@ def _attach_weekly_flags(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def compute_indicators_frame(prices_df: pd.DataFrame) -> pd.DataFrame:
+def compute_indicators_frame(
+    prices_df: pd.DataFrame,
+    ath_seed: dict[int, tuple[float, int, int]] | None = None,
+) -> pd.DataFrame:
     """Compute adjusted indicators, swing setups and breadth helper flags for a panel of prices.
 
     Input columns required:
         stock_id, trade_date, open, high, low, close, prev_close, volume, traded_value_cr, adj_factor
+
+    ``ath_seed`` optionally maps stock_id -> (all-time adj high before this frame,
+    sessions before this frame, weeks before this frame). Incremental recompute
+    loads only a trailing per-stock window; the seed keeps ``pct_from_ath`` and
+    the weekly loaded-history high identical to a full-history computation.
     """
     if prices_df.empty:
         return pd.DataFrame()
@@ -362,7 +386,14 @@ def compute_indicators_frame(prices_df: pd.DataFrame) -> pd.DataFrame:
 
     # Loaded-history high (expanding max of adjusted highs, min 20 sessions). This is the
     # highest price since the start of loaded prices, NOT necessarily a lifetime high.
-    ath = g["adj_high"].transform(lambda s: s.expanding(min_periods=20).max())
+    _exp_ath = g["adj_high"].transform(lambda s: s.expanding().max())
+    _sess_no = g.cumcount() + 1
+    if ath_seed:
+        _seed_high = df["stock_id"].map({k: v[0] for k, v in ath_seed.items()})
+        _seed_sess = df["stock_id"].map({k: v[1] for k, v in ath_seed.items()}).fillna(0)
+        _exp_ath = np.maximum(_exp_ath, _seed_high.fillna(-np.inf))
+        _sess_no = _sess_no + _seed_sess.astype(int)
+    ath = _exp_ath.where(_sess_no >= 20)
     df["pct_from_ath"] = np.where(ath.notna() & (ath > 0), ((df["adj_close"] / ath) - 1.0) * 100.0, np.nan)
 
     # Base-tightness proxies: (N-session high − low) / N-session mean close × 100
@@ -382,5 +413,6 @@ def compute_indicators_frame(prices_df: pd.DataFrame) -> pd.DataFrame:
 
     df["stage"] = classify_stage_vectorized(df)
     df["setup_flags"] = _compute_daily_setup_flags(df)
-    df = _attach_weekly_flags(df)
+    weekly_seed = {k: (v[0], v[2]) for k, v in ath_seed.items()} if ath_seed else None
+    df = _attach_weekly_flags(df, weekly_seed=weekly_seed)
     return df

@@ -258,8 +258,9 @@ The job runs Monday–Friday at **19:00 local time**, so the Mac's timezone shou
 ### 5. Maintenance commands
 
 ```bash
-.venv/bin/alphadesk recompute                                   # rebuild indicators, breadth, sector intelligence & fundamentals from stored data
-.venv/bin/alphadesk recompute-sectors --no-init                 # sector metrics, ranks & RRG only
+.venv/bin/alphadesk recompute                                   # incremental rebuild (last-N sessions) of indicators, breadth, sector intelligence & fundamentals
+.venv/bin/alphadesk recompute --full                            # full rebuild: load all history, rewrite hot window (use after manual corporate-action verification or formula changes)
+.venv/bin/alphadesk recompute-sectors --no-init                 # sector metrics, ranks & RRG only (incremental; --full for full rebuild)
 .venv/bin/alphadesk import-results path/to/results.csv|xlsx     # manual quarterly results upload (₹ cr, optional filed_at)
 .venv/bin/alphadesk import-results-yahoo --limit 600 --min-at20 5 --skip-existing   # resume Yahoo fallback
 .venv/bin/alphadesk recompute-fundamentals                      # fundamentals derivatives & sector revenue/profit only
