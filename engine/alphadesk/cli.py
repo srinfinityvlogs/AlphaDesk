@@ -62,6 +62,36 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
 )
 
+# Commands that change data the web app serves. After one completes successfully,
+# the web EOD cache is invalidated immediately (ops/revalidate.py; no-op unless
+# ALPHADESK_WEB_URL + REVALIDATE_SECRET are configured). Failure paths raise or
+# SystemExit before the end-of-main call, so they never trigger a refresh.
+# Excluded: read-only/local-only commands (health, backup, test-telegram,
+# backfill-history's local Parquet archive) and intraday-breadth, which notifies
+# per stored sample inside its loop instead.
+REVALIDATE_COMMANDS = {
+    "init-db",
+    "seed-master",
+    "backfill",
+    "daily",
+    "recompute",
+    "recompute-sectors",
+    "backfill-indices",
+    "import-amfi",
+    "import-results",
+    "import-results-yahoo",
+    "recompute-fundamentals",
+    "sync-flows",
+    "backfill-fpi-sectors",
+    "sync-fii-dii",
+    "import-fpi-sectors",
+    "recompute-flows",
+    "generate-report",
+    "run-studies",
+    "alert-health",
+    "restore",
+}
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="alphadesk", description="AlphaDesk Indian Equity Data Engine CLI")
@@ -212,8 +242,26 @@ def main() -> None:
 
     sub.add_parser("health", help="Print DB row counts and dataset freshness status")
 
+    sub.add_parser(
+        "revalidate-web",
+        help="Manually invalidate the web app's EOD cache (tests ALPHADESK_WEB_URL + REVALIDATE_SECRET setup)",
+    )
+
     args = parser.parse_args()
     settings = get_settings(db_override=args.db_url)
+
+    if args.cmd == "revalidate-web":
+        from alphadesk.ops.revalidate import notify_web_revalidate
+
+        res = notify_web_revalidate(settings, "revalidate-web")
+        if res.get("skipped"):
+            print(f"Web cache revalidation skipped: {res['reason']}")
+            raise SystemExit(1)
+        if not res.get("sent"):
+            raise SystemExit(1)
+        return
+
+    should_revalidate = args.cmd in REVALIDATE_COMMANDS
     db_url = settings.require_database_url()
     engine = build_engine(db_url)
 
@@ -259,6 +307,9 @@ def main() -> None:
         if ran_any:
             res = recompute_all_indicators_and_breadth(engine, settings)
             print(f"Recomputed: {res}")
+        else:
+            # Nothing ingested — leave the web cache warm.
+            should_revalidate = False
 
     elif args.cmd == "recompute":
         init_schema(engine)
@@ -450,6 +501,9 @@ def main() -> None:
     elif args.cmd == "alert-health":
         from alphadesk.ops.health import format_telegram_digest, run_health_alert
 
+        if args.dry_run:
+            should_revalidate = False
+
         init_schema(engine)
         with engine.begin() as conn:
             seed_reference_tables(conn)
@@ -487,6 +541,12 @@ def main() -> None:
             res = run_intraday_breadth(engine, settings, dry_run=args.dry_run, force=args.force)
             stamp = now_ist().strftime("%Y-%m-%d %H:%M:%S")
             print(f"[{stamp} IST] Intraday breadth: {res['status']} — {res.get('message', '')}")
+            if not args.dry_run and res["status"] in ("SUCCESS", "PARTIAL"):
+                # A stored sample should show on /breadth immediately, not after
+                # the 60s cache TTL; one cheap POST per ~5-min sample.
+                from alphadesk.ops.revalidate import notify_web_revalidate
+
+                notify_web_revalidate(settings, "intraday-breadth")
             if args.dry_run and res.get("pct_near_high") is not None:
                 print(
                     f"  sample {res.get('sample_time_ist')} IST · covered {res.get('covered_stocks')}/{res.get('universe_total')} "
@@ -569,6 +629,11 @@ def main() -> None:
                 print(
                     f"  {row.dataset_key:<20} | {row.status:<16} | latest={row.latest_data_date} | rows={row.row_count:,} | warnings={row.warning_count}"
                 )
+
+    if should_revalidate:
+        from alphadesk.ops.revalidate import notify_web_revalidate
+
+        notify_web_revalidate(settings, args.cmd)
 
 
 if __name__ == "__main__":

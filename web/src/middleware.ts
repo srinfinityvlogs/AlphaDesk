@@ -18,6 +18,9 @@ import {
 const PUBLIC_PATHS = new Set([
   "/api/auth/login",
   "/api/auth/logout",
+  // Engine cache-revalidation webhook: has its own bearer-secret auth
+  // (REVALIDATE_SECRET) and no browser cookie, so the PIN gate must not block it.
+  "/api/revalidate",
   "/favicon.ico",
   "/icon.svg",
   "/robots.txt",

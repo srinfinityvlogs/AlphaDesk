@@ -398,8 +398,27 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 | `INITIAL_BACKFILL_MONTHS` | Engine | No | Default `18` |
 | **`APP_ACCESS_PIN`** | **Web only** | **No** | **Optional single-PIN access gate. Gate is OFF when unset. Set the same value in Vercel (then redeploy) and optionally `web/.env.local`. Changing it logs everyone out. Keep it long and private — it is the only thing protecting the site if the Vercel URL leaks** |
 
+| `ALPHADESK_WEB_URL` | Engine | No | Deployed web app URL for instant cache refresh after ingest (falls back to `APP_BASE_URL`) |
+| `REVALIDATE_SECRET` | Engine + web | No | Shared bearer secret for `POST /api/revalidate`; set the same value in Vercel (Production) and root `.env` |
+
 Local files: root `.env` (engine) and `web/.env.local` (web). Hosted: GitHub Actions secrets
 (engine) and Vercel env vars (web).
+
+### Instant cache refresh after ingest (optional)
+
+Shared EOD reads are cached in the web app for 60–300s, so without this a page can lag a
+fresh ingest by up to ~5 minutes. With it, every successful data-changing engine command
+(`daily`, `generate-report`, `sync-flows`, `intraday-breadth`, …) invalidates the web cache
+immediately. It is opt-in and fail-soft: unconfigured or unreachable means the TTL applies,
+exactly as before.
+
+1. Generate a secret: `openssl rand -hex 32`
+2. Vercel → AlphaDesk → Settings → Environment Variables: add `REVALIDATE_SECRET` (Production),
+   then redeploy so it is picked up.
+3. Root `.env` on the Mac: set the same `REVALIDATE_SECRET` and
+   `ALPHADESK_WEB_URL=https://alpha-desk-sigma.vercel.app` (or rely on `APP_BASE_URL`).
+4. Test from `engine/`: `.venv/bin/alphadesk revalidate-web` → `Web cache revalidated
+   (source=revalidate-web).`
 
 ---
 

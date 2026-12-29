@@ -219,6 +219,18 @@ class Settings:
     index_history_years: int = field(
         default_factory=lambda: int(os.getenv("INDEX_HISTORY_YEARS", "6"))
     )
+    # Optional instant web-cache refresh after ingest (see ops/revalidate.py).
+    # Both must be set to enable: the deployed web app's base URL and the shared
+    # bearer secret also configured as REVALIDATE_SECRET in Vercel. ALPHADESK_WEB_URL
+    # falls back to APP_BASE_URL (already used for Telegram links) when unset.
+    alphadesk_web_url: str = field(
+        default_factory=lambda: (
+            os.getenv("ALPHADESK_WEB_URL", "").strip() or os.getenv("APP_BASE_URL", "").strip()
+        ).rstrip("/")
+    )
+    revalidate_secret: str = field(
+        default_factory=lambda: os.getenv("REVALIDATE_SECRET", "").strip()
+    )
     http_timeout_s: int = 30
     http_max_retries: int = 3
     polite_delay_s: float = 0.35
@@ -262,6 +274,8 @@ def get_settings(db_override: str | None = None) -> Settings:
             data_dir=base.data_dir,
             initial_backfill_months=base.initial_backfill_months,
             index_history_years=base.index_history_years,
+            alphadesk_web_url=base.alphadesk_web_url,
+            revalidate_secret=base.revalidate_secret,
             breadth=base.breadth,
             sector=base.sector,
             fundamentals=base.fundamentals,
