@@ -1,6 +1,7 @@
 import { configuredDbStatus } from "@/lib/db";
 import { getFreshnessMap } from "@/lib/queries";
-import { parseCustomFilters, parsePresetIds } from "@/lib/stocks";
+import { parseAsOfDate, parseCustomFilters, parsePresetIds } from "@/lib/stocks";
+import { todayIst } from "@/lib/stocks-server";
 import { runScreeners, runSwingScan, type SwingTimeframe } from "@/lib/stocks-server";
 import { listSavedPresets } from "@/lib/screener-presets-server";
 import type { ScreenerPresetRow } from "@/lib/screener-presets";
@@ -49,6 +50,8 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
     );
   }
 
+  const asOfParsed = parseAsOfDate(one(sp.date), todayIst());
+  const asOf = asOfParsed.date;
   const viewRaw = (one(sp.view) ?? one(sp.tab) ?? "").trim();
   const view: ScreenersViewMode = viewRaw === "custom" ? "custom" : viewRaw === "swing" ? "swing" : "presets";
 
@@ -58,7 +61,7 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
     const runView = () => {
       if (view === "swing") {
         const timeframe: SwingTimeframe = one(sp.timeframe) === "weekly" ? "weekly" : "daily";
-        return runSwingScan(timeframe, one(sp.setup) ?? null);
+        return runSwingScan(timeframe, one(sp.setup) ?? null, asOf);
       }
       if (view === "custom") {
         const filters = parseCustomFilters({
@@ -73,12 +76,13 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
           rsiMin: one(sp.rsiMin),
           rsiMax: one(sp.rsiMax),
         });
-        return runScreeners({ view: "custom", filters, showAll: one(sp.showAll) === "1" });
+        return runScreeners({ view: "custom", filters, showAll: one(sp.showAll) === "1", asOf });
       }
       return runScreeners({
         view: "presets",
         presetIds: parsePresetIds(one(sp.presets)),
         showAll: one(sp.showAll) === "1",
+        asOf,
       });
     };
 
@@ -146,6 +150,12 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
         ) : (
           <ScreenersView
             view={view}
+            asOfError={asOfParsed.error}
+            preserveQuery={new URLSearchParams(
+              Object.entries(sp).flatMap(([k, v]) =>
+                k === "date" || v === undefined ? [] : [[k, Array.isArray(v) ? v[0] : v] as [string, string]],
+              ),
+            ).toString()}
             screeners={screeners}
             swing={swing}
             savedPresets={savedPresets}

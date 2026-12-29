@@ -395,6 +395,7 @@ export function screenerCsv(rows: ScreenerResultRow[], tradeDate: string | null)
     "Company",
     "Sector",
     "Cap tier",
+    "As-of date",
     "Date",
     "Price",
     "1D %",
@@ -426,6 +427,7 @@ export function screenerCsv(rows: ScreenerResultRow[], tradeDate: string | null)
         r.company_name,
         r.sector_name ?? "",
         r.cap_tier ?? "",
+        tradeDate ?? r.trade_date ?? "",
         r.trade_date ?? tradeDate ?? "",
         num(r.close, 2),
         num(r.ret_1d, 2),
@@ -600,6 +602,21 @@ export interface SwingSetupDef {
 
 export const SWING_SETUPS: SwingSetupDef[] = [
   {
+    name: "VCP / tight base",
+    daily: "Close > 50 DMA > 200 DMA · 10D range ≤ 8% and ≤ 0.6× 30D range · 30D range ≤ 0.85× 60D range · within 15% of 52W high · volume ≤ 1.0× 20D average (dry-up)",
+    weekly: "Same daily contraction test on the latest session, shown alongside weekly flags",
+  },
+  {
+    name: "Pullback 20/50 DMA",
+    daily: "50 DMA > 200 DMA · day's low tags 20 or 50 DMA (≤ 1.01×) · close holds ≥ 0.985× that DMA · within 20% of 52W high",
+    weekly: "Same daily DMA-tag test on the latest session, shown alongside weekly flags",
+  },
+  {
+    name: "Pivot / breakout",
+    daily: "Breakout setup flag, or within 3% of 52W high with 10D range ≤ 8% (coiled at the pivot)",
+    weekly: "Same daily pivot test on the latest session, shown alongside weekly flags",
+  },
+  {
     name: "Tight base",
     daily: "Close > 50 DMA > 200 DMA · 10D high–low range ≤ 8% · 30D range ≤ 15% · within 8% of 52W high",
     weekly: "Close > 30W SMA and 10W SMA > 30W SMA · 6-week range ≤ 12% · within 10% of loaded-history weekly high",
@@ -631,7 +648,12 @@ export const SETUP_NAMES: string[] = SWING_SETUPS.map((s) => s.name);
 export function setupTone(name: string): "brand" | "info" | "pos" | "plum" | "warn" | "neutral" {
   switch (name) {
     case "Tight base":
+    case "VCP / tight base":
       return "brand";
+    case "Pullback 20/50 DMA":
+      return "info";
+    case "Pivot / breakout":
+      return "pos";
     case "Pullback 10 EMA":
     case "Pullback 20 EMA":
       return "info";
@@ -652,6 +674,25 @@ export function weekEndingLabel(iso: string): string {
   const add = dow === 6 ? 6 : (5 - dow + 7) % 7;
   d.setUTCDate(d.getUTCDate() + add);
   return d.toISOString().slice(0, 10);
+}
+
+/* ---------------------------------------------------------------------------------------
+ * Screener as-of (backtest) date
+ * ------------------------------------------------------------------------------------- */
+
+/** Validate a YYYY-MM-DD as-of date: real calendar date, not in the future (IST). */
+export function parseAsOfDate(
+  raw: string | null | undefined,
+  todayIst: string,
+): { date: string | null; error: string | null } {
+  const s = (raw ?? "").trim();
+  if (!s) return { date: null, error: null };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return { date: null, error: `“${s}” is not a YYYY-MM-DD date.` };
+  const d = new Date(`${s}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s)
+    return { date: null, error: `“${s}” is not a real calendar date.` };
+  if (s > todayIst) return { date: null, error: `${s} is in the future — showing the latest session instead.` };
+  return { date: s, error: null };
 }
 
 /* ---------------------------------------------------------------------------------------

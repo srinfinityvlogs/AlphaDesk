@@ -73,7 +73,7 @@ const UNIVERSE_SELECT = `
   JOIN stocks s ON s.stock_id = i.stock_id
   LEFT JOIN sectors sec ON sec.sector_id = s.sector_id
   JOIN daily_prices dp ON dp.stock_id = i.stock_id AND dp.trade_date = i.trade_date
-  WHERE i.trade_date = (SELECT MAX(trade_date) FROM stock_indicators_daily)
+  WHERE i.trade_date = COALESCE($3::date, (SELECT MAX(trade_date) FROM stock_indicators_daily))
     AND s.is_active
     AND NOT s.is_etf_or_reit
     AND s.series = ANY($2::text[])
@@ -148,12 +148,88 @@ function normalizeUniverseRow(r: Record<string, unknown>): ScreenerUniverseRow {
   };
 }
 
-async function getScreenerUniverseImpl(minAt20: number): Promise<ScreenerUniverseRow[]> {
-  const rows = await query<Record<string, unknown>>(UNIVERSE_SELECT, [minAt20, MAINBOARD_SERIES]);
+async function getScreenerUniverseImpl(
+  minAt20: number,
+  asOf: string | null = null,
+): Promise<ScreenerUniverseRow[]> {
+  const rows = await query<Record<string, unknown>>(UNIVERSE_SELECT, [minAt20, MAINBOARD_SERIES, asOf]);
   return rows.map(normalizeUniverseRow);
 }
 
-async function getScreenerMetaImpl(): Promise<ScreenerMeta> {
+/**
+ * Resolve a requested as-of date to an actual indicator session: exact match,
+ * else the latest session on/before it (holiday/weekend snap). Returns the
+ * resolved date plus the overall latest/earliest sessions for the picker.
+ */
+async function resolveAsOfImpl(requested: string | null): Promise<{
+  resolved: string | null;
+  latest: string | null;
+  earliest: string | null;
+  snapped: boolean;
+}> {
+  const rows = await query<{ resolved: string | null; latest: string | null; earliest: string | null }>(
+    `
+    SELECT (SELECT MAX(trade_date)::text FROM stock_indicators_daily
+             WHERE $1::date IS NULL OR trade_date <= $1::date) AS resolved,
+           (SELECT MAX(trade_date)::text FROM stock_indicators_daily) AS latest,
+           (SELECT MIN(trade_date)::text FROM stock_indicators_daily) AS earliest
+    `,
+    [requested],
+  );
+  const r = rows[0];
+  const resolved = r?.resolved ?? null;
+  return {
+    resolved,
+    latest: r?.latest ?? null,
+    earliest: r?.earliest ?? null,
+    snapped: Boolean(requested && resolved && resolved !== requested),
+  };
+}
+export const resolveAsOf = cachedRead("resolveAsOf", 300, resolveAsOfImpl);
+
+/** 10/20-session base high/low (raw-price terms) for swing pivot/stop framing. */
+async function getBaseLevelsImpl(
+  stockIds: number[],
+  asOf: string | null,
+): Promise<Record<number, { high10: number; low10: number; high20: number; low20: number }>> {
+  if (stockIds.length === 0) return {};
+  const rows = await query<Record<string, unknown>>(
+    `
+    WITH ranked AS (
+      SELECT dp.stock_id, dp.high, dp.low, dp.adj_factor,
+             ROW_NUMBER() OVER (PARTITION BY dp.stock_id ORDER BY dp.trade_date DESC) AS rn
+      FROM daily_prices dp
+      WHERE dp.stock_id = ANY($1::int[])
+        AND dp.trade_date <= COALESCE($2::date, (SELECT MAX(trade_date) FROM daily_prices))
+    ),
+    cur AS (SELECT stock_id, adj_factor FROM ranked WHERE rn = 1)
+    SELECT r.stock_id,
+           (MAX(r.high * COALESCE(r.adj_factor,1)) FILTER (WHERE r.rn <= 10)
+             / NULLIF(MAX(c.adj_factor),0))::float8 AS high10,
+           (MIN(r.low * COALESCE(r.adj_factor,1)) FILTER (WHERE r.rn <= 10)
+             / NULLIF(MAX(c.adj_factor),0))::float8 AS low10,
+           (MAX(r.high * COALESCE(r.adj_factor,1)) FILTER (WHERE r.rn <= 20)
+             / NULLIF(MAX(c.adj_factor),0))::float8 AS high20,
+           (MIN(r.low * COALESCE(r.adj_factor,1)) FILTER (WHERE r.rn <= 20)
+             / NULLIF(MAX(c.adj_factor),0))::float8 AS low20
+    FROM ranked r JOIN cur c ON c.stock_id = r.stock_id
+    WHERE r.rn <= 20
+    GROUP BY r.stock_id
+    `,
+    [stockIds, asOf],
+  );
+  const out: Record<number, { high10: number; low10: number; high20: number; low20: number }> = {};
+  for (const r of rows) {
+    out[Number(r.stock_id)] = {
+      high10: Number(r.high10), low10: Number(r.low10),
+      high20: Number(r.high20), low20: Number(r.low20),
+    };
+  }
+  return out;
+}
+const getBaseLevels = cachedRead("getBaseLevels", 300, getBaseLevelsImpl);
+
+async function getScreenerMetaImpl(asOf: string | null = null): Promise<ScreenerMeta> {
   const rows = await query<{
     trade_date: string | null;
     liquid_count: number;
@@ -162,7 +238,8 @@ async function getScreenerMetaImpl(): Promise<ScreenerMeta> {
     cap_mapped: number;
   }>(
     `
-    WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily)
+    WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily
+                     WHERE $1::date IS NULL OR trade_date <= $1::date)
     SELECT (SELECT d::text FROM latest) AS trade_date,
            COUNT(*) FILTER (WHERE i.at20_cr >= 1)::int AS liquid_count,
            COUNT(*) FILTER (WHERE i.at20_cr >= 5)::int AS liquid_5cr_count,
@@ -174,6 +251,7 @@ async function getScreenerMetaImpl(): Promise<ScreenerMeta> {
     UNION ALL
     SELECT NULL, 0, 0, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM stock_indicators_daily)
     `,
+    [asOf],
   );
   const r = rows[0];
   return {
@@ -189,12 +267,15 @@ async function getScreenerMetaImpl(): Promise<ScreenerMeta> {
 async function getSparklinesImpl(
   stockIds: number[],
   sessions = 60,
+  asOf: string | null = null,
 ): Promise<Record<number, number[]>> {
   if (stockIds.length === 0) return {};
   const rows = await query<{ stock_id: number; c: number }>(
     `
     WITH dates AS (
-      SELECT DISTINCT trade_date FROM stock_indicators_daily ORDER BY trade_date DESC LIMIT $1
+      SELECT DISTINCT trade_date FROM stock_indicators_daily
+      WHERE $3::date IS NULL OR trade_date <= $3::date
+      ORDER BY trade_date DESC LIMIT $1
     )
     SELECT i.stock_id, i.adj_close::float8 AS c
     FROM stock_indicators_daily i
@@ -202,7 +283,7 @@ async function getSparklinesImpl(
     WHERE i.stock_id = ANY($2::int[])
     ORDER BY i.stock_id ASC, i.trade_date ASC
     `,
-    [sessions, stockIds],
+    [sessions, stockIds, asOf],
   );
   const out: Record<number, number[]> = {};
   for (const r of rows) {
@@ -241,6 +322,11 @@ export interface ScreenersPayload {
   freshStatus: string | null;
   computedAt: string | null;
   csvHref?: string;
+  asOf: string | null; // resolved session actually screened
+  requestedDate: string | null;
+  latestDate: string | null;
+  earliestDate: string | null;
+  asOfSnapped: boolean; // requested date was not a session; snapped to prior session
 }
 
 const ROW_CAP = 100;
@@ -263,8 +349,9 @@ function istComputedAt(): string {
 async function attachSparklines(
   rows: ScreenerUniverseRow[],
   matched: Map<number, string[]>,
+  asOf: string | null = null,
 ): Promise<ScreenerResultRow[]> {
-  const spark = await getSparklines(rows.map((r) => r.stock_id), 60);
+  const spark = await getSparklines(rows.map((r) => r.stock_id), 60, asOf);
   // Slim to the fields the results table + CSV use, rounded to display
   // precision (full float8 values were most of the /screeners payload).
   const r2 = (v: number | null) => (v === null ? null : Math.round(v * 100) / 100);
@@ -306,7 +393,10 @@ export async function runScreeners(opts: {
   filters?: CustomFilters;
   showAll?: boolean;
   cap?: number;
+  asOf?: string | null; // validated YYYY-MM-DD or null for latest
 }): Promise<ScreenersPayload> {
+  const asOfInfo = await resolveAsOf(opts.asOf ?? null);
+  const asOf = asOfInfo.resolved;
   const cap = opts.cap ?? ROW_CAP;
   const showAll = Boolean(opts.showAll);
   // Fetch the universe once, at the lowest turnover floor this view needs.
@@ -320,8 +410,8 @@ export async function runScreeners(opts: {
         ? 0
         : 1;
   const [universe, meta, fresh, sectors] = await Promise.all([
-    getScreenerUniverse(Math.min(1, floor)),
-    getScreenerMeta(),
+    getScreenerUniverse(Math.min(1, floor), asOf),
+    getScreenerMeta(asOf),
     getFreshnessMap(),
     getScreenerSectors(),
   ]);
@@ -348,7 +438,7 @@ export async function runScreeners(opts: {
     }
     const sorted = sortScreenerRows(hits);
     const sliced = showAll ? sorted : sorted.slice(0, cap);
-    const rows = await attachSparklines(sliced, matched);
+    const rows = await attachSparklines(sliced, matched, asOf);
     return {
       view: "presets",
       meta,
@@ -378,6 +468,11 @@ export async function runScreeners(opts: {
       sectors: sectors.map((s) => ({ sector_id: s.sector_id, name: s.name })),
       freshStatus: freshnessStatus(fresh, "daily_prices"),
       computedAt: istComputedAt(),
+      asOf,
+      requestedDate: opts.asOf ?? null,
+      latestDate: asOfInfo.latest,
+      earliestDate: asOfInfo.earliest,
+      asOfSnapped: asOfInfo.snapped,
     };
   }
 
@@ -385,7 +480,7 @@ export async function runScreeners(opts: {
   const matchedRows = applyCustomFilters(universe, filters);
   const sorted = sortScreenerRows(matchedRows);
   const sliced = showAll ? sorted : sorted.slice(0, cap);
-  const rows = await attachSparklines(sliced, new Map());
+  const rows = await attachSparklines(sliced, new Map(), asOf);
   return {
     view: "custom",
     meta,
@@ -404,6 +499,11 @@ export async function runScreeners(opts: {
     sectors: sectors.map((s) => ({ sector_id: s.sector_id, name: s.name })),
     freshStatus: freshnessStatus(fresh, "daily_prices"),
     computedAt: istComputedAt(),
+    asOf,
+    requestedDate: opts.asOf ?? null,
+    latestDate: asOfInfo.latest,
+    earliestDate: asOfInfo.earliest,
+    asOfSnapped: asOfInfo.snapped,
   };
 }
 
@@ -435,79 +535,119 @@ export interface SwingRow {
   vol_ratio_20: number | null;
   at20_cr: number | null;
   pct_from_52wh: number | null;
+  range_10d_pct: number | null;
   stage: string | null;
-  setups: string[];
+  setups: string[]; // engine flags for the timeframe + derived classifications
   weekly_setups: string[];
   is_weekly_inside: boolean;
-}
-
-export interface SwingGroup {
-  sector: string;
-  rows: SwingRow[];
+  pivot: number | null; // 20-session base high (raw-price terms)
+  stop: number | null; // base low (10-session for pullbacks, else 20-session)
+  risk_pct: number | null; // (pivot - stop) / pivot * 100
+  dist_to_pivot_pct: number | null; // (pivot - close) / close * 100
 }
 
 export interface SwingPayload {
   timeframe: SwingTimeframe;
   tradeDate: string | null;
+  asOf: string | null;
+  requestedDate: string | null;
+  latestDate: string | null;
+  earliestDate: string | null;
+  asOfSnapped: boolean;
   liquidCount: number;
   flaggedCount: number;
   totalFlaggedUnfiltered: number;
   setupCounts: Array<{ name: string; count: number }>;
   setupFilter: string | null;
-  groups: SwingGroup[];
+  rows: SwingRow[];
   freshStatus: string | null;
   computedAt: string | null;
+}
+
+const r2 = (v: number | null) => (v === null ? null : Math.round(v * 100) / 100);
+
+/**
+ * Derived swing classifications (8AM-style) from stored indicators.
+ * Engine setup_flags (ind_v1.1) remain the base layer; these add the
+ * VCP/contraction, DMA-pullback and pivot framings on top.
+ */
+function derivedSwingSetups(r: ScreenerUniverseRow): string[] {
+  const out: string[] = [];
+  const trend =
+    r.sma_50 !== null && r.sma_200 !== null && r.adj_close > r.sma_50 && r.sma_50 > r.sma_200;
+  const r10 = r.range_10d_pct, r30 = r.range_30d_pct, r60 = r.range_60d_pct;
+  if (
+    trend && r10 !== null && r30 !== null && r60 !== null &&
+    r10 <= 8 && r10 <= 0.6 * r30 && r30 <= 0.85 * r60 &&
+    (r.pct_from_52wh ?? -999) >= -15 &&
+    (r.vol_ratio_20 === null || r.vol_ratio_20 <= 1.0)
+  ) out.push("VCP / tight base");
+  const tagsDma = (dma: number | null) =>
+    dma !== null && r.low <= dma * 1.01 && r.adj_close >= dma * 0.985;
+  if (
+    r.sma_50 !== null && r.sma_200 !== null && r.sma_50 > r.sma_200 &&
+    r.adj_close > r.sma_200 && (r.pct_from_52wh ?? -999) >= -20 &&
+    (tagsDma(r.sma_20) || tagsDma(r.sma_50))
+  ) out.push("Pullback 20/50 DMA");
+  if (
+    (r.setup_flags ?? []).includes("Breakout") ||
+    ((r.pct_from_52wh ?? -999) >= -3 && r10 !== null && r10 <= 8 && trend)
+  ) out.push("Pivot / breakout");
+  return out;
 }
 
 export async function runSwingScan(
   timeframe: SwingTimeframe,
   setupFilter: string | null,
+  requestedAsOf: string | null = null,
 ): Promise<SwingPayload> {
-  const [universe, fresh] = await Promise.all([getScreenerUniverse(5), getFreshnessMap()]);
+  const asOfInfo = await resolveAsOf(requestedAsOf);
+  const asOf = asOfInfo.resolved;
+  const [universe, fresh] = await Promise.all([getScreenerUniverse(5, asOf), getFreshnessMap()]);
   const setupCounts = new Map<string, number>();
-  const flagged: SwingRow[] = [];
+  const flagged: Array<{ row: SwingRow; pullback: boolean }> = [];
   let insideCount = 0;
 
   for (const r of universe) {
     const daily = r.setup_flags ?? [];
     const weekly = r.weekly_setup_flags ?? [];
     const inside = r.is_weekly_inside === true;
-    // Tally only the active timeframe's rules so chip counts match what the rows carry.
-    if (timeframe === "weekly") {
-      for (const s of weekly) setupCounts.set(s, (setupCounts.get(s) ?? 0) + 1);
-      if (inside) insideCount += 1;
-    } else {
-      for (const s of daily) setupCounts.set(s, (setupCounts.get(s) ?? 0) + 1);
-    }
-
+    const derived = derivedSwingSetups(r);
     const sourceSetups = timeframe === "daily" ? daily : weekly;
-    const qualifies =
-      sourceSetups.length > 0 || (timeframe === "weekly" && inside);
+    const setups = [...new Set([...sourceSetups, ...derived])];
+    if (timeframe === "weekly" && inside) insideCount += 1;
+    for (const s of setups) setupCounts.set(s, (setupCounts.get(s) ?? 0) + 1);
+
+    const qualifies = setups.length > 0 || (timeframe === "weekly" && inside);
     if (!qualifies) continue;
     flagged.push({
-      stock_id: r.stock_id,
-      symbol: r.symbol,
-      company_name: r.company_name,
-      sector_name: r.sector_name,
-      close: r.close,
-      ret_1d: r.ret_1d,
-      ret_1w: r.ret_1w,
-      rs_rank: r.rs_rank,
-      rsi_14: r.rsi_14,
-      vol_ratio_20: r.vol_ratio_20,
-      at20_cr: r.at20_cr,
-      pct_from_52wh: r.pct_from_52wh,
-      stage: r.stage,
-      setups: sourceSetups,
-      weekly_setups: weekly,
-      is_weekly_inside: inside,
+      pullback: setups.some((s) => s.startsWith("Pullback")),
+      row: {
+        stock_id: r.stock_id,
+        symbol: r.symbol,
+        company_name: r.company_name,
+        sector_name: r.sector_name,
+        close: r2(r.close) ?? r.close,
+        ret_1d: r2(r.ret_1d),
+        ret_1w: r2(r.ret_1w),
+        rs_rank: r2(r.rs_rank),
+        rsi_14: r2(r.rsi_14),
+        vol_ratio_20: r2(r.vol_ratio_20),
+        at20_cr: r2(r.at20_cr),
+        pct_from_52wh: r2(r.pct_from_52wh),
+        range_10d_pct: r2(r.range_10d_pct),
+        stage: r.stage,
+        setups,
+        weekly_setups: weekly,
+        is_weekly_inside: inside,
+        pivot: null, stop: null, risk_pct: null, dist_to_pivot_pct: null,
+      },
     });
   }
 
-  const setupNames =
-    timeframe === "daily"
-      ? Array.from(setupCounts.keys())
-      : Array.from(setupCounts.keys()).concat(insideCount > 0 ? [WEEKLY_INSIDE_SETUP] : []);
+  const setupNames = Array.from(setupCounts.keys()).concat(
+    timeframe === "weekly" && insideCount > 0 ? [WEEKLY_INSIDE_SETUP] : [],
+  );
   const orderedCounts = setupNames
     .map((name) => ({
       name,
@@ -518,43 +658,48 @@ export async function runSwingScan(
 
   const filter = setupFilter && setupFilter.trim() ? setupFilter.trim() : null;
   const filtered = filter
-    ? flagged.filter((r) =>
+    ? flagged.filter((f) =>
         filter === WEEKLY_INSIDE_SETUP && timeframe === "weekly"
-          ? r.is_weekly_inside
-          : r.setups.includes(filter),
+          ? f.row.is_weekly_inside
+          : f.row.setups.includes(filter),
       )
     : flagged;
 
-  const bySector = new Map<string, SwingRow[]>();
-  for (const r of filtered) {
-    const key = r.sector_name ?? "Unmapped / other";
-    (bySector.get(key) ?? bySector.set(key, []).get(key)!)?.push(r);
-  }
-  const groups: SwingGroup[] = Array.from(bySector.entries())
-    .map(([sector, rows]) => ({
-      sector,
-      rows: [...rows].sort((a, b) => {
-        const ra = a.rs_rank;
-        const rb = b.rs_rank;
-        if (ra !== rb) {
-          if (ra === null) return 1;
-          if (rb === null) return -1;
-          return rb - ra;
-        }
-        return (b.at20_cr ?? -1) - (a.at20_cr ?? -1) || a.symbol.localeCompare(b.symbol);
-      }),
-    }))
-    .sort((a, b) => b.rows.length - a.rows.length || a.sector.localeCompare(b.sector));
+  // Pivot/stop framing from the 10/20-session base (adjusted, in raw terms).
+  const levels = await getBaseLevels(filtered.map((f) => f.row.stock_id), asOf);
+  const rows = filtered.map(({ row, pullback }) => {
+    const lv = levels[row.stock_id];
+    if (lv && lv.high20 > 0) {
+      row.pivot = r2(lv.high20);
+      row.stop = r2(pullback ? lv.low10 : lv.low20);
+      if (row.pivot && row.stop && row.pivot > row.stop)
+        row.risk_pct = r2(((row.pivot - row.stop) / row.pivot) * 100);
+      if (row.pivot && row.close > 0)
+        row.dist_to_pivot_pct = r2(((row.pivot - row.close) / row.close) * 100);
+    }
+    return row;
+  });
+  rows.sort(
+    (a, b) =>
+      (b.rs_rank ?? -1) - (a.rs_rank ?? -1) ||
+      (b.at20_cr ?? -1) - (a.at20_cr ?? -1) ||
+      a.symbol.localeCompare(b.symbol),
+  );
 
   return {
     timeframe,
-    tradeDate: universe[0]?.trade_date ?? null,
+    tradeDate: universe[0]?.trade_date ?? asOf,
+    asOf,
+    requestedDate: requestedAsOf,
+    latestDate: asOfInfo.latest,
+    earliestDate: asOfInfo.earliest,
+    asOfSnapped: asOfInfo.snapped,
     liquidCount: universe.length,
-    flaggedCount: filtered.length,
+    flaggedCount: rows.length,
     totalFlaggedUnfiltered: flagged.length,
     setupCounts: orderedCounts,
     setupFilter: filter,
-    groups,
+    rows,
     freshStatus: freshnessStatus(fresh, "daily_prices"),
     computedAt: istComputedAt(),
   };
@@ -924,7 +1069,8 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
     snapshot.sector_id
       ? query<StockPeerRow>(
           `
-          WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily)
+          WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily
+                     WHERE $1::date IS NULL OR trade_date <= $1::date)
           SELECT s.symbol, s.company_name, dp.close::float8 AS close,
                  i.ret_1d::float8 AS ret_1d, i.rs_rank::float8 AS rs_rank,
                  i.rsi_14::float8 AS rsi_14, i.pct_from_52wh::float8 AS pct_from_52wh, i.stage
@@ -1050,7 +1196,8 @@ async function getTopLiquidStocksImpl(
     at20_cr: number | null;
   }>(
     `
-    WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily)
+    WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily
+                     WHERE $1::date IS NULL OR trade_date <= $1::date)
     SELECT s.symbol, s.company_name, sec.name AS sector_name, dp.close::float8 AS close,
            i.ret_1d::float8 AS ret_1d, i.rs_rank::float8 AS rs_rank, i.at20_cr::float8 AS at20_cr
     FROM stock_indicators_daily i

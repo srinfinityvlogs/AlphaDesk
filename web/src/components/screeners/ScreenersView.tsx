@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -25,6 +25,7 @@ import {
 import type {
   ScreenersPayload,
   SwingPayload,
+  SwingRow,
   SwingTimeframe,
 } from "@/lib/stocks-server";
 import { cn, fmtDateIN, fmtNum, fmtPct } from "@/lib/format";
@@ -44,11 +45,16 @@ function toneText(v: number | null | undefined): string {
   return Number(v) > 0 ? "text-pos" : Number(v) < 0 ? "text-neg" : "text-muted";
 }
 
-function ViewTabs({ view }: { view: ScreenersViewMode }) {
+function withDate(href: string, date: string | null): string {
+  if (!date) return href;
+  return href + (href.includes("?") ? "&" : "?") + `date=${date}`;
+}
+
+function ViewTabs({ view, date }: { view: ScreenersViewMode; date: string | null }) {
   const tabs: Array<{ key: ScreenersViewMode; label: string; href: string; icon: typeof Flame }> = [
-    { key: "presets", label: "Preset screeners", href: "/screeners", icon: Flame },
-    { key: "custom", label: "Custom screen", href: "/screeners?view=custom", icon: SlidersHorizontal },
-    { key: "swing", label: "Swing setups", href: "/screeners?view=swing", icon: Table2 },
+    { key: "presets", label: "Preset screeners", href: withDate("/screeners", date), icon: Flame },
+    { key: "custom", label: "Custom screen", href: withDate("/screeners?tab=custom", date), icon: SlidersHorizontal },
+    { key: "swing", label: "Swing setups", href: withDate("/screeners?tab=swing", date), icon: Table2 },
   ];
   return (
     <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
@@ -83,13 +89,80 @@ function ViewTabs({ view }: { view: ScreenersViewMode }) {
 }
 
 /* ---------------------------------------------------------------------------------------
+ * As-of (backtest) date picker
+ * ------------------------------------------------------------------------------------- */
+
+function AsOfBar({
+  asOf, requestedDate, latestDate, earliestDate, snapped, error, preserveQuery,
+}: {
+  asOf: string | null;
+  requestedDate: string | null;
+  latestDate: string | null;
+  earliestDate: string | null;
+  snapped: boolean;
+  error: string | null;
+  preserveQuery: string;
+}) {
+  const hidden = [...new URLSearchParams(preserveQuery).entries()];
+  const isHistorical = Boolean(asOf && latestDate && asOf < latestDate);
+  return (
+    <div className="mb-4">
+      <form method="get" action="/screeners" className="flex flex-wrap items-center gap-2">
+        {hidden.map(([k, v]) => (
+          <input key={k} type="hidden" name={k} value={v} />
+        ))}
+        <label className="flex items-center gap-2 text-[11.5px] font-medium text-muted">
+          As-of date
+          <input
+            type="date" name="date" defaultValue={requestedDate ?? ""}
+            min={earliestDate ?? undefined} max={latestDate ?? undefined}
+            className="focus-ring rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12.5px] text-ink"
+            aria-label="Screen as of a past session"
+          />
+        </label>
+        <button type="submit" className="focus-ring rounded-full bg-ink px-3.5 py-1.5 text-[12px] font-semibold text-bg hover:opacity-90">
+          Run as of date
+        </button>
+        {requestedDate && (
+          <Link
+            href={preserveQuery ? `/screeners?${preserveQuery}` : "/screeners"}
+            className="focus-ring rounded-full border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-muted hover:text-ink"
+          >
+            Clear · latest session
+          </Link>
+        )}
+        <span className="text-[11px] text-subtle">
+          Backtest any stored session{earliestDate ? ` from ${fmtDateIN(earliestDate)}` : ""} — presets, custom and swing all respect it.
+        </span>
+      </form>
+      {error && (
+        <p role="alert" className="mt-2 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5 text-[12px] text-ink">
+          {error}
+        </p>
+      )}
+      {isHistorical && !error && (
+        <p className="mt-2 rounded-xl border border-brand/30 bg-brand/10 px-4 py-2.5 text-[12px] text-ink">
+          <span className="font-semibold">Historical screen — as of {asOf ? fmtDateIN(asOf) : ""}.</span>{" "}
+          {snapped && requestedDate
+            ? `${fmtDateIN(requestedDate)} was not a trading session, so the prior session is shown. `
+            : ""}
+          Indicators, prices and sparklines are that session&apos;s stored values; latest session is{" "}
+          {latestDate ? fmtDateIN(latestDate) : "—"}. CSV exports carry the as-of date.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------------------
  * Presets
  * ------------------------------------------------------------------------------------- */
 
-function presetHref(ids: string[], showAll: boolean): string {
+function presetHref(ids: string[], showAll: boolean, date: string | null = null): string {
   const q = new URLSearchParams();
   if (ids.length > 0) q.set("presets", ids.join(","));
   if (showAll) q.set("showAll", "1");
+  if (date) q.set("date", date);
   const s = q.toString();
   return s ? `/screeners?${s}` : "/screeners";
 }
@@ -103,6 +176,7 @@ function PresetsPanel({
   savedPresets: ScreenerPresetRow[];
   savedPresetsAvailable: boolean;
 }) {
+  const date = payload.requestedDate;
   const selected = payload.selectedPresets;
   const selectedSet = new Set(selected);
   const activePresets = SCREENER_PRESETS.filter((p) => selectedSet.has(p.id));
@@ -110,7 +184,7 @@ function PresetsPanel({
 
   const toggle = (id: string): string => {
     const next = selectedSet.has(id) ? selected.filter((x) => x !== id) : [...selected, id];
-    return presetHref(next, false);
+    return presetHref(next, false, date);
   };
 
   return (
@@ -177,7 +251,7 @@ function PresetsPanel({
                 {activePresets.length === 1 ? "Active rule" : `Union of ${activePresets.length} rules`}
               </span>
               <Link
-                href="/screeners"
+                href={withDate("/screeners", date)}
                 className="focus-ring rounded text-[11px] font-medium text-brand underline decoration-brand/30 underline-offset-2 hover:text-brand-strong"
               >
                 Clear selection
@@ -204,8 +278,8 @@ function PresetsPanel({
             totalMatches={payload.totalMatches}
             truncated={payload.truncated}
             showAll={payload.showAll}
-            showAllHref={presetHref(selected, true)}
-            capHref={presetHref(selected, false)}
+            showAllHref={presetHref(selected, true, date)}
+            capHref={presetHref(selected, false, date)}
             showMatched={showMatched}
             tradeDate={payload.tradeDate}
             rowCap={payload.rowCap}
@@ -253,6 +327,7 @@ function CustomForm({ payload }: { payload: ScreenersPayload }) {
   return (
     <form method="get" action="/screeners" className="card mb-4 px-4 py-4 sm:px-5">
       <input type="hidden" name="view" value="custom" />
+      {payload.requestedDate && <input type="hidden" name="date" value={payload.requestedDate} />}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-[13.5px] font-semibold tracking-tight text-ink">Build your own screen</h2>
@@ -377,7 +452,7 @@ function CustomForm({ payload }: { payload: ScreenersPayload }) {
           <ListFilter className="h-3.5 w-3.5" aria-hidden /> Apply filters
         </button>
         <Link
-          href="/screeners?view=custom"
+          href={withDate("/screeners?view=custom", payload.requestedDate)}
           className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3.5 py-1.5 text-[12px] font-medium text-muted transition-colors hover:text-ink"
         >
           Clear all
@@ -412,6 +487,7 @@ function CustomPanel({
   if (payload.filters.stage) customQuery.set("stage", payload.filters.stage);
   if (payload.filters.rsiMin !== null) customQuery.set("rsiMin", String(payload.filters.rsiMin));
   if (payload.filters.rsiMax !== null) customQuery.set("rsiMax", String(payload.filters.rsiMax));
+  if (payload.requestedDate) customQuery.set("date", payload.requestedDate);
   const showAllQ = new URLSearchParams(customQuery);
   showAllQ.set("showAll", "1");
 
@@ -454,10 +530,135 @@ function CustomPanel({
  * Swing setups scanner
  * ------------------------------------------------------------------------------------- */
 
-function swingHref(timeframe: SwingTimeframe, setup: string | null): string {
-  const q = new URLSearchParams({ view: "swing", timeframe });
+function swingHref(timeframe: SwingTimeframe, setup: string | null, date: string | null = null): string {
+  const q = new URLSearchParams({ tab: "swing", timeframe });
   if (setup) q.set("setup", setup);
+  if (date) q.set("date", date);
   return `/screeners?${q.toString()}`;
+}
+
+type SwingSortKey = "symbol" | "close" | "ret_1d" | "rs_rank" | "rsi_14" | "vol_ratio_20" | "pct_from_52wh" | "pivot" | "risk_pct" | "dist_to_pivot_pct";
+
+function SwingTable({ payload }: { payload: SwingPayload }) {
+  const isWeekly = payload.timeframe === "weekly";
+  const [sortKey, setSortKey] = useState<SwingSortKey>("rs_rank");
+  const [sortDir, setSortDir] = useState<1 | -1>(-1);
+  const PAGE = 40;
+  const [visible, setVisible] = useState(PAGE);
+  useEffect(() => setVisible(PAGE), [payload.rows]);
+  const sorted = useMemo(() => {
+    const rows = [...payload.rows];
+    rows.sort((a, b) => {
+      if (sortKey === "symbol") return sortDir * a.symbol.localeCompare(b.symbol);
+      const av = a[sortKey], bv = b[sortKey];
+      if (av === null && bv === null) return a.symbol.localeCompare(b.symbol);
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      return sortDir * (av - bv) || a.symbol.localeCompare(b.symbol);
+    });
+    return rows;
+  }, [payload.rows, sortKey, sortDir]);
+  const visibleRows = sorted.slice(0, visible);
+  const th = (label: string, key: SwingSortKey, title?: string) => (
+    <th key={key} className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle" title={title}>
+      <button
+        type="button"
+        aria-sort={sortKey === key ? (sortDir === -1 ? "descending" : "ascending") : undefined}
+        onClick={() => {
+          if (sortKey === key) setSortDir((d) => (d === -1 ? 1 : -1));
+          else { setSortKey(key); setSortDir(key === "symbol" || key === "risk_pct" || key === "dist_to_pivot_pct" ? 1 : -1); }
+        }}
+        className="focus-ring rounded uppercase tracking-[0.1em] hover:text-ink"
+      >
+        {label}{sortKey === key ? (sortDir === -1 ? " ↓" : " ↑") : ""}
+      </button>
+    </th>
+  );
+  return (
+    <div>
+      <div className="card thin-scroll max-h-[74vh] overflow-auto">
+        <table className="w-full min-w-[1240px] border-collapse">
+          <thead className="sticky top-0 z-10 bg-surface">
+            <tr className="border-b border-line">
+              <th className="whitespace-nowrap px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">
+                <button type="button" onClick={() => { setSortKey("symbol"); setSortDir((d) => (sortKey === "symbol" ? (d === -1 ? 1 : -1) : 1)); }} className="focus-ring rounded uppercase tracking-[0.1em] hover:text-ink">
+                  Stock{sortKey === "symbol" ? (sortDir === -1 ? " ↓" : " ↑") : ""}
+                </button>
+              </th>
+              <th className="whitespace-nowrap px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Sector</th>
+              <th className="whitespace-nowrap px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Setup</th>
+              {th("Price", "close")}
+              {th("1D", "ret_1d")}
+              {th("RS", "rs_rank")}
+              {th("RSI", "rsi_14")}
+              {th("Vol×20d", "vol_ratio_20")}
+              {th("% 52W high", "pct_from_52wh")}
+              {th("Pivot", "pivot", "20-session base high — the breakout/entry reference")}
+              {th("Stop", "risk_pct", "Base low (10-session for pullbacks, else 20-session); click sorts by risk %")}
+              {th("Risk %", "risk_pct", "(Pivot − stop) ÷ pivot")}
+              {th("To pivot", "dist_to_pivot_pct", "(Pivot − close) ÷ close")}
+              <th className="whitespace-nowrap px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Stage</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.map((r: SwingRow) => (
+              <tr key={r.stock_id} className="border-b border-line/60 last:border-0 hover:bg-surface-2">
+                <td className="px-4 py-2">
+                  <Link href={`/stocks?symbol=${encodeURIComponent(r.symbol)}`} className="focus-ring rounded text-[12.5px] font-semibold text-ink underline-offset-2 hover:text-brand hover:underline">
+                    {r.symbol}
+                  </Link>
+                  <div className="max-w-[180px] truncate text-[10.5px] text-muted" title={r.company_name}>{r.company_name}</div>
+                </td>
+                <td className="max-w-[140px] truncate px-3 py-2 text-[11.5px] text-muted" title={r.sector_name ?? undefined}>{r.sector_name ?? "—"}</td>
+                <td className="px-3 py-2">
+                  <SetupBadges flags={r.setups} max={3} />
+                  {isWeekly && r.is_weekly_inside && (
+                    <div className="mt-1"><Badge tone="plum" title="This week's range sits inside the prior week's range">Inside bar</Badge></div>
+                  )}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] font-medium tabular-nums text-ink">₹{fmtNum(r.close, 2)}</td>
+                <td className={cn("whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums", toneText(r.ret_1d))}>
+                  <span className="inline-flex items-center gap-0.5">
+                    {r.ret_1d !== null && r.ret_1d > 0 && <ArrowUpRight className="h-3 w-3" aria-hidden />}
+                    {r.ret_1d !== null && r.ret_1d < 0 && <ArrowDownRight className="h-3 w-3" aria-hidden />}
+                    {fmtPct(r.ret_1d, 2)}
+                  </span>
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.rs_rank !== null ? fmtNum(r.rs_rank, 1) : "—"}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.rsi_14 !== null ? fmtNum(r.rsi_14, 1) : "—"}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.vol_ratio_20 !== null ? `${fmtNum(r.vol_ratio_20, 2)}×` : "—"}</td>
+                <td className={cn("whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums", toneText(r.pct_from_52wh))}>{fmtPct(r.pct_from_52wh, 1)}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] font-medium tabular-nums text-ink">{r.pivot !== null ? `₹${fmtNum(r.pivot, 2)}` : "—"}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-muted">{r.stop !== null ? `₹${fmtNum(r.stop, 2)}` : "—"}</td>
+                <td className={cn("whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums", r.risk_pct !== null && r.risk_pct <= 8 ? "font-semibold text-pos" : "text-ink")}>
+                  {r.risk_pct !== null ? fmtPct(r.risk_pct, 1) : "—"}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.dist_to_pivot_pct !== null ? fmtPct(r.dist_to_pivot_pct, 1) : "—"}</td>
+                <td className="px-3 py-2"><StageBadge stage={r.stage} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {visible < sorted.length && (
+        <div className="mt-3 flex items-center gap-2">
+          <button type="button" onClick={() => setVisible((v) => v + PAGE)} className="focus-ring rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted hover:text-ink">
+            Show {Math.min(PAGE, sorted.length - visible)} more rows
+          </button>
+          <button type="button" onClick={() => setVisible(sorted.length)} className="focus-ring rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted hover:text-ink">
+            Show all {sorted.length} rows
+          </button>
+          <span className="text-[11px] text-subtle">Rendering {visible} of {sorted.length} flagged stocks.</span>
+        </div>
+      )}
+      <p className="mt-3 text-[11px] leading-relaxed text-subtle">
+        Pivot = 20-session base high (entry reference); stop = base low (10-session for pullbacks,
+        20-session otherwise); risk % = (pivot − stop) ÷ pivot. Levels are split/bonus-adjusted and
+        shown in today&apos;s raw-price terms. Framing only — not a recommendation; size positions
+        from your own risk budget.
+      </p>
+    </div>
+  );
 }
 
 function SwingPanel({ payload }: { payload: SwingPayload }) {
@@ -490,7 +691,7 @@ function SwingPanel({ payload }: { payload: SwingPayload }) {
             {(["daily", "weekly"] as SwingTimeframe[]).map((t) => (
               <Link
                 key={t}
-                href={swingHref(t, null)}
+                href={swingHref(t, null, payload.requestedDate)}
                 aria-pressed={tf === t}
                 className={cn(
                   "focus-ring rounded-full px-3 py-1 text-[11.5px] font-medium capitalize transition-colors",
@@ -505,7 +706,7 @@ function SwingPanel({ payload }: { payload: SwingPayload }) {
 
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
           <Link
-            href={swingHref(tf, null)}
+            href={swingHref(tf, null, payload.requestedDate)}
             className={cn(
               "focus-ring rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors",
               !activeSetup
@@ -520,7 +721,7 @@ function SwingPanel({ payload }: { payload: SwingPayload }) {
             return (
               <Link
                 key={s.name}
-                href={swingHref(tf, on ? null : s.name)}
+                href={swingHref(tf, on ? null : s.name, payload.requestedDate)}
                 className={cn(
                   "focus-ring rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors",
                   on ? "border-brand bg-brand text-white" : "border-line bg-surface text-muted hover:text-ink",
@@ -543,91 +744,14 @@ function SwingPanel({ payload }: { payload: SwingPayload }) {
             The rules are strict on purpose — an empty scanner is an honest &ldquo;nothing qualifies
             today&rdquo; rather than a relaxed threshold.{" "}
             {activeSetup && (
-              <Link href={swingHref(tf, null)} className="font-medium text-brand underline decoration-brand/30 underline-offset-2">
+              <Link href={swingHref(tf, null, payload.requestedDate)} className="font-medium text-brand underline decoration-brand/30 underline-offset-2">
                 Show all flagged stocks
               </Link>
             )}
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {payload.groups.map((g) => (
-            <Panel key={g.sector}>
-              <PanelHeader
-                title={g.sector}
-                subtitle={`${g.rows.length} stock${g.rows.length === 1 ? "" : "s"} with a ${isWeekly ? "weekly" : "daily"} setup`}
-                right={<Badge tone="neutral">{g.rows.length}</Badge>}
-              />
-              <div className="thin-scroll overflow-x-auto">
-                <table className="w-full min-w-[980px] border-collapse">
-                  <thead>
-                    <tr className="border-b border-line">
-                      <th className="whitespace-nowrap px-4 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Stock</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Setup</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Price</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">1D</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">1W</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">RS</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">RSI</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Vol×20d</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">AT20</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">% 52W high</th>
-                      <th className="whitespace-nowrap px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">Stage</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {g.rows.map((r) => (
-                      <tr key={r.stock_id} className="border-b border-line/60 last:border-0 hover:bg-surface-2">
-                        <td className="px-4 py-2">
-                          <Link
-                            href={`/stocks?symbol=${encodeURIComponent(r.symbol)}`}
-                            className="focus-ring rounded text-[12.5px] font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
-                          >
-                            {r.symbol}
-                          </Link>
-                          <div className="max-w-[180px] truncate text-[10.5px] text-muted" title={r.company_name}>
-                            {r.company_name}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2">
-                          {isWeekly ? (
-                            <SetupBadges flags={r.setups} max={3} />
-                          ) : (
-                            <SetupBadges flags={r.setups} max={3} />
-                          )}
-                          {isWeekly && r.is_weekly_inside && (
-                            <div className="mt-1">
-                              <Badge tone="plum" title="This week's high–low range sits inside the prior week's range">
-                                Inside bar
-                              </Badge>
-                            </div>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] font-medium tabular-nums text-ink">₹{fmtNum(r.close, 2)}</td>
-                        <td className={cn("whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums", toneText(r.ret_1d))}>
-                          <span className="inline-flex items-center gap-0.5">
-                            {r.ret_1d !== null && r.ret_1d > 0 && <ArrowUpRight className="h-3 w-3" aria-hidden />}
-                            {r.ret_1d !== null && r.ret_1d < 0 && <ArrowDownRight className="h-3 w-3" aria-hidden />}
-                            {fmtPct(r.ret_1d, 2)}
-                          </span>
-                        </td>
-                        <td className={cn("whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums", toneText(r.ret_1w))}>{fmtPct(r.ret_1w, 1)}</td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.rs_rank !== null ? fmtNum(r.rs_rank, 1) : "—"}</td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.rsi_14 !== null ? fmtNum(r.rsi_14, 1) : "—"}</td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.vol_ratio_20 !== null ? `${fmtNum(r.vol_ratio_20, 2)}×` : "—"}</td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums text-ink">{r.at20_cr !== null ? `₹${fmtNum(r.at20_cr, 1)} Cr` : "—"}</td>
-                        <td className={cn("whitespace-nowrap px-3 py-2 text-right text-[12px] tabular-nums", toneText(r.pct_from_52wh))}>{fmtPct(r.pct_from_52wh, 1)}</td>
-                        <td className="px-3 py-2">
-                          <StageBadge stage={r.stage} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Panel>
-          ))}
-        </div>
+        <SwingTable payload={payload} />
       )}
 
       <details className="card mt-4 px-4 py-3 sm:px-5">
@@ -669,7 +793,10 @@ function SwingPanel({ payload }: { payload: SwingPayload }) {
         </div>
         <p className="mt-2 text-[10.5px] leading-relaxed text-subtle">
           Trend gates — daily: close &gt; 50 DMA &gt; 200 DMA; weekly: close &gt; 30-week SMA and 10-week
-          SMA &gt; 30-week SMA. Volume ratio = today&apos;s (or this week&apos;s) volume ÷ the mean of
+          SMA &gt; 30-week SMA. VCP / tight base, Pullback 20/50 DMA and Pivot / breakout are
+          derived classifications computed from the same stored indicators (contraction ratios,
+          DMA tags, 52W-high proximity); pivot/stop levels come from the 10/20-session base.
+          Volume ratio = today&apos;s (or this week&apos;s) volume ÷ the mean of
           the prior 20 sessions (prior 10 weeks). Range % = (rolling high − rolling low) ÷ rolling mean
           close × 100. Loaded-history high means the highest adjusted price since AlphaDesk&apos;s data
           begins (Jun 2025), not a lifetime high.
@@ -689,16 +816,30 @@ export function ScreenersView({
   swing,
   savedPresets = [],
   savedPresetsAvailable = true,
+  asOfError = null,
+  preserveQuery = "",
 }: {
   view: ScreenersViewMode;
   screeners: ScreenersPayload | null;
   swing: SwingPayload | null;
   savedPresets?: ScreenerPresetRow[];
   savedPresetsAvailable?: boolean;
+  asOfError?: string | null;
+  preserveQuery?: string;
 }) {
+  const info = screeners ?? swing;
   return (
     <div>
-      <ViewTabs view={view} />
+      <ViewTabs view={view} date={info?.requestedDate ?? null} />
+      <AsOfBar
+        asOf={info?.asOf ?? null}
+        requestedDate={info?.requestedDate ?? null}
+        latestDate={info?.latestDate ?? null}
+        earliestDate={info?.earliestDate ?? null}
+        snapped={info?.asOfSnapped ?? false}
+        error={asOfError}
+        preserveQuery={preserveQuery}
+      />
       {view === "presets" && screeners && (
         <PresetsPanel
           payload={screeners}

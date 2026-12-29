@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { configuredDbStatus } from "@/lib/db";
-import { parseCustomFilters, parsePresetIds } from "@/lib/stocks";
+import { parseAsOfDate, parseCustomFilters, parsePresetIds } from "@/lib/stocks";
+import { todayIst } from "@/lib/stocks-server";
 import { runScreeners, runSwingScan, type SwingTimeframe } from "@/lib/stocks-server";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ export async function GET(req: NextRequest) {
     const scan = sp.get("scan");
     if (scan === "swing") {
       const tf: SwingTimeframe = sp.get("timeframe") === "weekly" ? "weekly" : "daily";
-      const payload = await runSwingScan(tf, sp.get("setup"));
+      const payload = await runSwingScan(tf, sp.get("setup"), parseAsOfDate(sp.get("date"), todayIst()).date);
       return NextResponse.json({ db, kind: "swing", payload });
     }
     let view = sp.get("view");
@@ -46,6 +47,7 @@ export async function GET(req: NextRequest) {
         filters,
         showAll: sp.get("showAll") === "1",
         cap: num(sp.get("cap")),
+        asOf: parseAsOfDate(sp.get("date"), todayIst()).date,
       });
       return NextResponse.json({ db, kind: "screeners", payload });
     }
@@ -54,6 +56,7 @@ export async function GET(req: NextRequest) {
       presetIds: parsePresetIds(sp.get("presets")),
       showAll: sp.get("showAll") === "1",
       cap: num(sp.get("cap")),
+      asOf: parseAsOfDate(sp.get("date"), todayIst()).date,
     });
     return NextResponse.json({ db, kind: "screeners", payload });
   } catch (err) {
