@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import type { IndexValuationRow, IndicesValuationPayload } from "@/lib/queries";
+import { indexSlug, ordinal, peBand } from "@/lib/sectors";
 import { cn, fmtDateIN, fmtNum, fmtPct } from "@/lib/format";
 import { Panel, PanelHeader } from "@/components/ui/Panel";
 import { Badge } from "@/components/ui/Badge";
@@ -11,7 +13,7 @@ import { Callout, EmptyState } from "@/components/ui/StateViews";
 import { StatTile } from "@/components/ui/StatTile";
 
 type CatKey = "ALL" | "BROAD" | "SECTORAL" | "THEMATIC" | "STRATEGY" | "OTHER";
-type SortKey = "default" | "gainers" | "ret1y" | "pe";
+type SortKey = "default" | "gainers" | "ret1y" | "pe" | "peband";
 
 const CATEGORY_ORDER: Array<{ key: Exclude<CatKey, "ALL">; label: string }> = [
   { key: "BROAD", label: "Broad" },
@@ -42,6 +44,7 @@ const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: "gainers", label: "Top 1-day gainers" },
   { value: "ret1y", label: "Best 1Y return" },
   { value: "pe", label: "Highest P/E" },
+  { value: "peband", label: "Cheapest 7Y P/E percentile" },
 ];
 
 const TH =
@@ -62,6 +65,13 @@ function byNumberDesc(a: number | null, b: number | null): number {
   if (a === null) return 1;
   if (b === null) return -1;
   return b - a;
+}
+
+function byNumberAsc(a: number | null, b: number | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
 }
 
 export function IndicesTable({
@@ -90,6 +100,12 @@ export function IndicesTable({
     if (sortBy === "gainers") sorted.sort((a, b) => byNumberDesc(a.pct_change, b.pct_change));
     if (sortBy === "ret1y") sorted.sort((a, b) => byNumberDesc(a.ret_1y, b.ret_1y));
     if (sortBy === "pe") sorted.sort((a, b) => byNumberDesc(a.pe_ratio, b.pe_ratio));
+    if (sortBy === "peband") {
+      // Only indices with a full band (>= 104 weekly samples) are ranked; warm-up rows stay last.
+      const effective = (r: IndexValuationRow) =>
+        r.pe_percentile !== null && r.pe_history_n >= 104 ? r.pe_percentile : null;
+      sorted.sort((a, b) => byNumberAsc(effective(a), effective(b)));
+    }
     return sorted;
   }, [rows, category, sortBy, query]);
 
@@ -122,8 +138,8 @@ export function IndicesTable({
           <>
             All {counts.total} tracked Nifty indices in the database (India VIX excluded). Valuation
             ratios and the latest snapshot levels are sourced from NSE / Nifty Indices public
-            files; 1Y return and 3Y/5Y CAGR are calculated from stored daily closes wherever enough
-            history exists.
+            files; 1Y return, 3Y/5Y CAGR and the trailing 7-year P/E percentile band are calculated
+            from stored history wherever enough data exists. Select an index for its detail page.
           </>
         }
         right={
@@ -145,7 +161,7 @@ export function IndicesTable({
       />
 
       <div className="space-y-4 px-4 py-4 sm:px-5">
-        <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3 xl:grid-cols-5">
           <StatTile
             label="Indices in table"
             value={fmtNum(counts.total, 0)}
@@ -158,6 +174,17 @@ export function IndicesTable({
             tone="info"
             sub={`${fmtNum(counts.withValuation, 0)} of ${fmtNum(counts.total, 0)} indices carry P/E, P/B or yield · ${data.valuationSessions} valuation session${data.valuationSessions === 1 ? "" : "s"} stored`}
             hint="The latest session on which any index had P/E, P/B or dividend yield stored."
+          />
+          <StatTile
+            label="7Y P/E bands available"
+            value={`${fmtNum(counts.withPeBand, 0)} of ${fmtNum(counts.total, 0)}`}
+            tone={counts.withPeBand > 0 ? "brand" : "neutral"}
+            sub={
+              data.peHistorySince
+                ? `Weekly NSE archive P/E samples since ${fmtDateIN(data.peHistorySince)} · ${fmtNum(data.peHistoryRows, 0)} samples stored`
+                : "Run `alphadesk backfill-index-valuations` to build 7Y P/E bands."
+            }
+            hint="Indices with at least 104 weekly P/E samples in the trailing 7 years (about 2 years of samples)."
           />
           <StatTile
             label="1Y return available"
@@ -268,7 +295,7 @@ export function IndicesTable({
           Scroll the table sideways to see Level, 1 day, valuation ratios and returns.
         </p>
         <div className="thin-scroll overflow-x-auto rounded-xl border border-line">
-          <table className="w-full min-w-[940px] border-collapse">
+          <table className="w-full min-w-[1080px] border-collapse">
             <thead className="bg-surface-2">
               <tr className="border-b border-line">
                 <th className={TH}>Index</th>
@@ -277,6 +304,9 @@ export function IndicesTable({
                 <th className={TH_R}>1 day</th>
                 <th className={TH_R} title="Sourced from NSE ind_close_all (latest valuation session)">
                   P/E
+                </th>
+                <th className={TH_R} title="Calculated trailing 7-year percentile of the latest P/E vs weekly NSE archive samples (index_val_v1.0)">
+                  7Y P/E band
                 </th>
                 <th className={TH_R} title="Sourced from NSE ind_close_all (latest valuation session)">
                   P/B
@@ -301,7 +331,7 @@ export function IndicesTable({
             <tbody>
               {visible.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-4 py-10 text-center text-[12px] text-muted">
+                  <td colSpan={12} className="px-4 py-10 text-center text-[12px] text-muted">
                     No index matches these filters.{" "}
                     <button
                       type="button"
@@ -315,10 +345,16 @@ export function IndicesTable({
               )}
               {visible.map((r: IndexValuationRow) => {
                 const shortHistory = r.ret_5y === null;
+                const band = peBand(r.pe_percentile, r.pe_history_n);
                 return (
                   <tr key={r.symbol} className="border-b border-line/70 transition-colors last:border-0 hover:bg-surface-2">
                     <td className="px-3 py-2.5">
-                      <div className="text-[12.5px] font-medium leading-tight text-ink">{r.name}</div>
+                      <Link
+                        href={`/indices/${indexSlug(r.symbol)}`}
+                        className="focus-ring rounded text-[12.5px] font-medium leading-tight text-ink underline-offset-2 hover:text-brand hover:underline"
+                      >
+                        {r.name}
+                      </Link>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-subtle">
                         <span className="font-mono">{r.symbol}</span>
                         <span>·</span>
@@ -343,6 +379,26 @@ export function IndicesTable({
                     </td>
                     <td className={TD_R} title={r.pe_ratio === null ? "No valuation stored" : `P/E ${fmtNum(r.pe_ratio, 2)}`}>
                       {r.pe_ratio === null ? <span className="text-subtle">—</span> : fmtNum(r.pe_ratio, 2)}
+                    </td>
+                    <td className={TD_R}>
+                      {r.pe_percentile === null || r.pe_history_n < 104 ? (
+                        <span
+                          className="text-subtle"
+                          title={`Needs at least 104 weekly P/E samples in the last 7 years; ${r.pe_history_n} stored${r.pe_history_first ? ` since ${fmtDateIN(r.pe_history_first)}` : ""}.`}
+                        >
+                          —
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex flex-col items-end gap-0.5"
+                          title={`${band.hint} ${fmtNum(r.pe_percentile, 1)}th percentile of ${fmtNum(r.pe_history_n, 0)} weekly samples (mid-rank).`}
+                        >
+                          <Badge tone={band.tone}>{band.label}</Badge>
+                          <span className="text-[10px] tabular-nums text-subtle">
+                            {ordinal(r.pe_percentile)} pct · n={fmtNum(r.pe_history_n, 0)}
+                          </span>
+                        </span>
+                      )}
                     </td>
                     <td className={TD_R}>
                       {r.pb_ratio === null ? <span className="text-subtle">—</span> : fmtNum(r.pb_ratio, 2)}
@@ -417,10 +473,18 @@ export function IndicesTable({
               visible.
             </li>
             <li>
-              <span className="font-medium text-ink">No 7-year P/E bands yet.</span> Only{" "}
-              {data.valuationSessions} valuation session{data.valuationSessions === 1 ? " is" : "s are"}{" "}
-              stored, so a 7-year P/E percentile cannot be calculated honestly and is not shown. It
-              will become available only after years of daily snapshots accumulate.
+              <span className="font-medium text-ink">7-year P/E band (Calculated · index_val_v1.0).</span>{" "}
+              Weekly P/E samples are sourced from the public NSE <code className="rounded bg-surface-muted px-1">ind_close_all</code>{" "}
+              archive (one sample per week, {data.peHistorySince ? `since ${fmtDateIN(data.peHistorySince)}` : "backfill pending"}).
+              The percentile is the share of an index&apos;s own weekly P/E samples over the trailing 7 years that
+              sit below its latest P/E, with ties counted as half. Bands: Cheap (≤20), Below usual (20–40),
+              Usual (40–60), Above usual (60–80), Expensive (&gt;80). A band is shown only with at least 104
+              samples (about 2 years), so{" "}
+              <span className="font-medium text-ink">
+                {fmtNum(counts.withPeBand, 0)} of {fmtNum(counts.total, 0)}
+              </span>{" "}
+              indices qualify today; the rest show “—” and never a placeholder. A percentile is a
+              relative-richness reading, not a forecast.
             </li>
             <li>
               <span className="font-medium text-ink">Categories</span> follow the Nifty Indices

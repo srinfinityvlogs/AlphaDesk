@@ -1,8 +1,8 @@
 # IMPLEMENTATION STATUS
 
-> **Current Phase:** Phase 8 — Optional Items Delivered (Saved Screener Presets & Optional Broker-API Intraday Breadth)
-> **Phase Status:** **PHASES 1–8 BUILT, TESTED & VERIFIED — DEPLOYED ON VERCEL; TELEGRAM CONFIGURED**
-> **Last Updated:** 2026-12-29 (IST) — Phase 8 completed and verified against live Neon Postgres 18.7
+> **Current Phase:** Phase 9 — Sector & Index Depth (7/15/30-session rotation, 7-year P/E bands, detail pages, expanded quarterly results)
+> **Phase Status:** **PHASES 1–9 BUILT & VERIFIED — PHASE 9 UNCOMMITTED (awaiting user commit/push); PHASES 1–8 DEPLOYED ON VERCEL; TELEGRAM CONFIGURED**
+> **Last Updated:** 2026-12-29 (IST) — Phase 9 completed and verified against live Neon Postgres 18.7
 
 ---
 
@@ -19,10 +19,11 @@
 | **Phase 6** | Market Data Intelligence (20Y archive, Data Points, Multibaggers, Comebacks, Thematic Baskets) | **Done** | 2026-12-27 | 2026-12-27 | `study_v1.0` + DuckDB 2.0.1 runner, 130.9 MB ZSTD Parquet archive, `/market-data` 4-tab workspace, theme APIs, supporting-page updates. |
 | **Phase 7** | Final Integration, Watchlists, Data Health Ops, Security & Polish | **Done — verified** | 2026-12-28 | 2026-12-28 | `ops_v1.0` (`alert-health`, `test-telegram`, `backup`, `restore`), `/watchlist`, `/journal`, stock-detail star + “Log a trade”, Data Health Ops panel, Telegram health alerts (live), local backup archive, optional `APP_ACCESS_PIN` gate, security headers, zero-vulnerability audit. Two optional items deferred to Phase 8. Details below. |
 | **Phase 8** | Optional Items: Saved Screener Presets + Optional Broker-API Intraday Breadth | **Done — verified** | 2026-12-29 | 2026-12-29 | `intraday_v1.0` Upstox Market Quote v3 collector + `alphadesk intraday-breadth`; `screener_presets` + `intraday_breadth_snapshots` tables; saved presets CRUD APIs + UI on `/screeners`; intraday section + chart on `/breadth`; `/api/breadth` extended; 28 tables, 25 sources, 122 tests. Details below. |
+| **Phase 9** | Sector & Index Depth: 7/15/30-session rotation, 7-year P/E bands, `/sectors?name=`, `/indices/<slug>`, expanded quarterly results | **Done — verified, merged 2026-12-30** | 2026-12-29 | 2026-12-29 | `index_val_v1.0` (`index_valuation_history`, 40,238 weekly rows, 365 samples 2020-01-03→2026-12-24); `alphadesk backfill-index-valuations`; 7/15/30 rank shift + Strong themes + My view (`/api/sectors/shift`); 7Y P/E bands + sort on `/sectors?tab=indices`; sector detail page; index detail page with P/E chart; expanded Yahoo quarterly results; 29 tables, 25 sources, 18 freshness keys, 125 tests. Details below. |
 
 ---
 
-## Decisions Applied (Phases 1–8)
+## Decisions Applied (Phases 1–9)
 
 | Decision | Choice |
 |---|---|
@@ -51,7 +52,56 @@
 | **Dependency hygiene** | `next@15.5.31`, `sharp@0.35.6` (Vercel CVE gate). The user's `web/package.json` override pins Next's internal `postcss` to `^8.5.23`; `web/package-lock.json` was regenerated from scratch so the override resolves and dedupes (`postcss@8.5.35`, no nested `next/node_modules/postcss`). **`npm audit` (all deps) reports 0 vulnerabilities** |
 | **Phase 8 saved presets (`screener_presets`)** | Named custom-screener filter sets (max 50; name ≤ 80 chars, unique case-insensitively; 1–10 active AND filters validated in `web/src/lib/screener-presets.ts`; sector must exist). `GET/POST /api/screener-presets` + `PATCH/DELETE /api/screener-presets/[id]`; UI saves the current custom filters, applies a preset by URL (results recomputed from the latest stored EOD data, never stored), renames inline and deletes with confirm; table missing → honest 503/unavailable panel (`alphadesk init-db`) |
 | **Phase 8 intraday breadth (`intraday_v1.0`)** | Optional aggregate-only intraday breadth from **Upstox Market Quote v3** REST snapshots every 5 minutes 09:15–15:30 IST (`alphadesk intraday-breadth`; not installed in cron by default). Universe = 2,659 active NSE mainboard EQ+BE+BZ stocks with ISIN (excl. ETFs/REITs); quotes matched by `instrument_token`; advances/declines vs `prev_close_price`; `range_pos = clamp((LTP−low)/(high−low),0,1)`, near high ≥ 0.80 / near low ≤ 0.20 over ranged stocks (high > low > 0); guards: holiday/pre-open/post-15:35 skip with no writes, `--force` stores final quotes in the 15:30 slot, `--dry-run` writes nothing; missing token → freshness `Unavailable` with no run row; coverage < 80% → `PARTIAL` rejected sample, ranged < 100 → `SKIPPED_WARMUP`. One aggregate row per 5-minute slot in `intraday_breadth_snapshots` (~18,750 rows/yr ≈ a few MB); freshness key `intraday_breadth`; sources 776/777; UI section on `/breadth` with honest empty/setup/issue states |
+| **Phase 9 7Y P/E band (`index_val_v1.0`)** | Weekly NSE `ind_close_all_DDMMYYYY.csv` archive samples (one per ISO week: Friday, or last weekday of a short week; up to 5 weekdays walked back on missing/404) stored in `index_valuation_history` (PK `index_id, trade_date`) — never modifies `index_daily`. Percentile = share of the index's own trailing-7-year weekly P/E samples below the latest P/E, ties counted 0.5, ×100; window = 7 years ending at the index's latest valuation date. Bands: Cheap ≤ 20, Below usual 20–40, Usual 40–60, Above usual 60–80, Expensive > 80. Minimum **104 weekly samples** (~2 years) before any band is shown, otherwise `—`. Monthly/other archives are not used; P/B and yield history are not stored (no P/B band). Archive rows attributed to existing source `NSE_INDICES_ARCHIVE` (id 3); freshness key `index_valuations` |
+| **Phase 9 rank shift** | `rank_change_Nd = rank N daily sessions earlier − current rank` for N = 7, 15, 30, joined by exact trade date from `sector_metrics_daily` ranks over the last 85 days (falls back to stored `rank_change_15d` only if the exact date row is absent). Blank during warm-up, never estimated. **Strong themes upcoming** = sectors outside the current top 5 with 30-session rank gain ≥ 2, ordered by gain. **My view** compares the latest rank with the nearest stored session on or before a chosen date (first stored session 2025-06-23 → snapshot) via `GET /api/sectors/shift` |
+| **Phase 9 scope limits** | **69 industry groups not built:** stored taxonomy has 22 NSE industry sectors only (no sub-industry classification; Yahoo per-ticker industry incomplete; BSE industry APIs blocked). No big-deals / FII-shareholding screens, news, concalls, IPOs or portal were built in Phase 9 |
 | Client/server boundary | Client components never import runtime code from `@/lib/queries`, `@/lib/stocks-server`, `@/lib/reports-server`, `@/lib/research-server`, `@/lib/screener-presets-server`, `@/lib/watchlist-server` or `@/lib/journal-server`; they import types/formatters only from pure modules (`@/lib/screener-presets.ts`, `@/lib/watchlist.ts`, `@/lib/journal.ts`, `@/lib/access.ts`, `@/lib/format.ts`, …) |
+
+---
+
+## Phase 9 — What Was Built (Sector & Index Depth)
+
+### 1. Data Engine (`engine/`, Python 3.12)
+
+- **`models.py`:** new `IndexValuationHistory` → `index_valuation_history` (`index_id` + `trade_date` composite PK, `close`, `pct_change`, `pe_ratio`, `pb_ratio`, `div_yield`, `source_id`, index on `trade_date`). Weekly samples only; `index_daily` is untouched (still latest-snapshot valuation).
+- **`collectors/nse_indices.py`:** `weekly_sample_dates(start, end)` (one Friday sample per ISO week, last weekday for short weeks) and `backfill_index_valuations(conn, client, start, end, source_id)` — walks back up to 5 weekdays when a dated archive file is missing/404, keeps tracked indices only, upserts on `(index_id, trade_date)`. Archive rows use existing source `NSE_INDICES_ARCHIVE` (id 3); registry unchanged at **25 sources**.
+- **`pipeline.py`:** `run_backfill_index_valuations(engine, settings, start, end)` logs a `backfill_index_valuations` run and writes freshness key `index_valuations` (“NSE Index Valuation History (weekly archive)”, cadence “Weekly samples, one-time 7Y backfill”).
+- **`cli.py`:** `alphadesk backfill-index-valuations [--years 7] [--start] [--end] [--no-init]`.
+- **Expanded results coverage:** re-ran `alphadesk import-results-yahoo --min-at20 1 --limit 3000 --skip-existing` (Yahoo quarterly fallback, source 57) and `recompute-fundamentals` to widen `financial_results` / `sector_fundamentals_quarterly` beyond the original threshold. Still Yahoo third-party, partial, Latest Available.
+- **Tests:** new `tests/test_phase9.py` — 3 tests (sample-date generation; holiday walk-back + tracked-index filter; pipeline freshness/run logging). **Suite total 125 passed.**
+
+### 2. Web App (`web/`, Next.js 15.5.31 App Router, React 19, Tailwind v4)
+
+- **`src/lib/sectors.ts`:** `PE_HISTORY_MIN_SAMPLES = 104`, `peBand(percentile, samples)` (5 bands + `Insufficient`), `indexSlug`, `sectorDetailHref`.
+- **`src/lib/queries.ts`:**
+  - `getSectorsOverview` adds `rank_7d_ago / rank_15d_ago / rank_30d_ago`, `rank_change_7d / 15d / 30d`, `snapshot.as_of {d7, d15, d30}` from the last 85 days of `sector_metrics_daily` ranks (date-accurate; `rank_change_15d` prefers the exact 15-session lookup, falls back to the stored column).
+  - `getSectorShiftSince(benchmark, sinceIso)` — rank at nearest stored session ≤ chosen date vs now + 4-week return.
+  - `getSectorDetail(identifier, benchmark?)` — meta, snapshot, 7/15/30 rank trail, breadth, linked index (level, valuation + band, 1Y), last 4 quarters of `sector_fundamentals_quarterly`, top 8 latest-quarter results, up to 60 members by 20D turnover, upcoming events.
+  - `getIndicesValuation` adds `pe_percentile`, `pe_history_n`, `pe_history_first`, `peHistorySince`, `peHistoryRows`, `counts.withPeBand` (lateral over `index_valuation_history`, trailing 7 years to the valuation date).
+  - `getIndexDetail(slug)` — latest OHLC/1D, valuation + 7Y percentile, up to 600 weekly valuation points, 52W closing range, 1Y / 3Y / 5Y returns, session count, constituents, linked sectors.
+- **`src/app/api/sectors/shift/route.ts`:** `GET ?benchmark=…&since=YYYY-MM-DD` → `getSectorShiftSince`; 400 on invalid benchmark/date; `checkDb()` guard.
+- **`src/components/sectors/SectorShift.tsx`:** rewritten — 7/15/30 horizon toggle, reference-date caption, climber/faller tiles, full ranked table with all three horizons, sector links, **Strong themes upcoming**, **My view** date picker, callout.
+- **`src/components/sectors/IndicesTable.tsx`:** names link to `/indices/<slug>`; sortable **7Y P/E band** column; “7Y P/E bands available” tile; `index_val_v1.0` callout.
+- **`src/components/sectors/SectorDetail.tsx`** (server component) + `src/app/sectors/page.tsx` (`?name=` branch, honest “Sector not found” panel); overview links to detail pages.
+- **`src/app/indices/[slug]/page.tsx`** + **`src/components/charts/IndexPeChart.tsx`** (client Recharts weekly P/E line with 20/50/80th percentile reference lines, tooltip, empty state): stat tiles, P/E + band panel with threshold table, linked sectors, constituents (top 100 + note), methodology callout, freshness badges (`index_daily`, `index_history`, `index_valuations`); unknown slug → not-found page.
+- **`src/app/methodology/page.tsx`:** `index_val_v1.0` panel row, 7/15/30 rank-shift rule (replaces 15D-only), sector detail row, updated `ind_close_all` / valuation-history notes.
+- **`SectorsView.tsx` / `SectorOverview.tsx`:** tab hints + callout updated for the new depth.
+
+### 3. Verification Performed (Phase 9)
+
+- **Engine tests:** `cd engine && .venv/bin/pytest -q` → **125 passed** (3 new).
+- **Web checks:** `npm run lint` (tsc) clean; `npm run build` clean (includes `/indices/[slug]`, `/api/sectors/shift`).
+- **Live backfill:** `alphadesk backfill-index-valuations --years 7` → 365 weeks ok, 0 missing, **40,238 rows upserted**, 169 indices, 2020-01-03 → 2026-12-24, 32,581 rows with P/E; 111 indices ≥104 P/E samples, 120 ≥52, 146 with any. Spot checks: NIFTY_50 20.59 (13.4th pct, Cheap), NIFTY_BANK 13.92 (11.8), NIFTY_IT 19.28 (8.1), NIFTY_FMCG 33.41 (6.7), NIFTY_PHARMA 50.63 (99.6), NIFTY_TOTAL_MARKET 22.18 (17.8), NIFTY_MIDCAP_150 27.68 (36.5), NIFTY_SMALLCAP_250 32.27 (67.3), NIFTY_AUTO 30.48 (48.6), NIFTY_REALTY 38.47 (23.4).
+- **Browser QA (local production server on :3100 against Neon):** `/sectors` overview cards link to detail; `/sectors?name=Information Technology` shows rank rotation, linked Nifty IT proxy panel (`/indices/nifty-it`, 8th pct · Cheap), quarterly fundamentals, top results; `Capital Goods` shows 121 members (top 60), 83 of 121 reported Q2 FY27; `/sectors?tab=indices` 168 rows, `Cheap · 13th pct · n=365` for Nifty 50, sort option present; `/sectors?tab=shift` horizon toggle and My view date change update tables (reference dates 7D 15/12/2026 · 15D 03/12/2026 · 30D 11/11/2026), Strong themes panel present; `/indices/nifty-50` renders 1 P/E line + 3 reference lines + constituents + threshold table; `/indices/nifty-it` shows honest “No stored constituent list” panel; unknown slug → not-found; `/api/sectors/shift` 200 and 400 validation. **0 console errors, no horizontal overflow at 816 px viewport.**
+- **Yahoo results expansion:** `alphadesk import-results-yahoo --min-at20 1 --limit 3000 --skip-existing` → **883 requested, 876 with quarters, 7 no data, 0 errors, 4,527 rows upserted, 43 events**; then `alphadesk recompute-fundamentals` → 7,714 results (with YoY 2,004, turnarounds 92, post-result move 0 since `filed_at` is NULL), 154 sector-fundamental rows, 20 of 22 sectors ranked for the latest quarter. Verified `/earnings`, `/sectors?tab=revenue`, `/data-health`, `/flows` all load 200 with the new counts.
+
+### 4. Database Snapshot (Neon Postgres 18.7, 2026-12-29 IST)
+
+- **29 `public` tables** (adds `index_valuation_history`), **25 registered sources**, **18 freshness keys** (adds `index_valuations`), **445 ingestion runs** (436 SUCCESS, 3 FAILED, 2 PARTIAL, 1 MISSING_SOURCE, 3 SKIPPED_HOLIDAY), DB **440.9 MB** of the 1 GB free limit (**43.0%**).
+- `index_valuation_history` **40,238 rows** (169 indices, 2020-01-03 → 2026-12-24, 32,581 with P/E); freshness `index_valuations` = `Historical`, latest 2026-12-24.
+- `financial_results` **7,714 rows / 1,473 stocks / 7 quarters** (Q4 FY25 → Q2 FY27, all Yahoo `CONSOLIDATED`, `filed_at` NULL) — per quarter: Q2 FY27 **1,443** (54.3% of the 2,659 active mainboard, up from 586 / 22.04%), Q1 FY27 1,453, Q4 FY26 1,378, Q3 FY26 1,369, Q2 FY26 1,410, Q1 FY26 627, Q4 FY25 34. Freshness `financial_results` `Latest Available`, warning_count 0.
+- `corporate_events` **283 rows** (up from 240). `sector_fundamentals_quarterly` **154 rows** (7 quarters × 22 sectors); **20 of 22 sectors ranked in Q2 FY27 and Q1 FY27** (Diversified and Forest Materials have 1 reported member each, need ≥2), 3 sectors ranked in Q4 FY26. Freshness `sector_fundamentals` `Latest Available`, warning_count 2.
+- Unchanged: `reports` 9 rows, `research_studies` 18, `theme_baskets` 6, `screener_presets` 0, `intraday_breadth_snapshots` 0, `watchlists` 0, `journal_entries` 0.
 
 ---
 
@@ -200,6 +250,18 @@ As of 2026-12-28 (IST); latest completed stock session **24 Dec 2026** (25 Dec h
 
 ## Known Limitations (as built)
 
+### Phase 9 — Sector & Index Depth
+
+- **69 industry groups are not available from current data.** AlphaDesk classifies stocks into the **22 NSE industry sectors** stored in `sectors`; there is no sub-industry classification in the free data it ingests (Yahoo per-ticker industry is slow/incomplete; BSE industry APIs are blocked). The Sectoral Shift tab, Strong themes and My view therefore run on those 22 sectors only. No finer taxonomy was fabricated.
+- **7-year P/E bands are weekly, not daily, and relative only.** Samples are once-weekly NSE archive snapshots (Fri, or last weekday of a short week; holiday/missing files walk back up to 5 weekdays). A band needs ≥104 samples (~2 years); **58 of 169 indices currently have fewer** (show “—”) and 23 have no P/E sample at all. The percentile compares an index's latest P/E with its own trailing-7-year weekly history (ties count 0.5) — it is relative richness, not a forecast. P/B and dividend-yield history are not stored, so no P/B band exists.
+- **Index valuation archive has no history before Jan 2020.** The backfill covers 2020-01-03 → 2026-12-24 (365 weekly samples); older NSE files were not requested. New weekly rows require re-running `alphadesk backfill-index-valuations` (or a future scheduled job); nothing auto-refreshes the archive yet.
+- **Constituent lists exist only for 6 broad indices** (`index_constituents`: NIFTY_TOTAL_MARKET, NIFTY_500, NIFTY_SMALLCAP_250, NIFTY_MIDCAP_150, NIFTY_100, NIFTY_50 — 1,791 rows). Sectoral/thematic index pages show an honest “no stored constituent list” panel; weights are not stored.
+- **Rank shifts need warm-up and history.** 7/15/30-session ranks come from daily `sector_metrics_daily` history (first stored session 2025-06-23); windows blank during warm-up. My view accepts dates from the first stored session through the snapshot and uses the nearest stored session on or before the chosen date.
+- **Sector detail coverage is uneven.** Quarterly fundamentals exist only for sectors whose members have stored results; 11 of 22 sectors have a linked Nifty sectoral index (equal-weight stock composite ≠ cap-weighted official index); member table shows the top 60 by 20-day turnover.
+- **Not built in Phase 9 (no data source / out of scope):** big-deals / bulk-deals stock screens, FII shareholding screens, news feed, concall transcripts, IPO calendar, investor portal, brokerage reports additions. NSE bulk/block endpoints are blocked from Python, BSE APIs are blocked and StockEdge is paid/terms-restricted.
+- **DB migration is additive and already applied to Neon** (`alphadesk init-db`); the local PostgreSQL 17 backup snapshot still needs `alphadesk init-db` + backfill if switched back to offline.
+- **Phase 9 merged to main 2026-12-30** after rebase onto the performance batches.
+
 ### Phase 8 — Saved Screener Presets & Optional Broker-API Intraday Breadth
 
 - **Intraday breadth is optional and only exists for slots where its job ran.** Nothing runs it automatically yet — it needs the local-Mac cron line (not installed by default; see `DEPLOYMENT.md` §3C) or a manual `alphadesk intraday-breadth`. Until then `/breadth` honestly shows “No intraday samples stored yet” with setup instructions, and no `intraday_breadth` freshness row exists. Missing token writes an `Unavailable` freshness row (which the existing `ops/health.py` freshness check will warn about once a row exists); the recommended setup is to configure `UPSTOX_ANALYTICS_TOKEN` before scheduling.
@@ -244,7 +306,7 @@ As of 2026-12-28 (IST); latest completed stock session **24 Dec 2026** (25 Dec h
 
 ### Carried over from Phases 1–4
 
-- **Quarterly fundamentals coverage is partial and third-party:** 3,187 Yahoo Finance fallback rows, 597 stocks (22.4% of active mainboard), all CONSOLIDATED; Q2 FY27 586 companies = 22.04% of active mainboard (59.5% of the 985-stock AT20 ≥ ₹5 cr universe). `filed_at` is NULL everywhere → post-result moves “—”; banks/NBFCs often lack revenue/operating profit; sector blended ranks exist only for Q2 FY27 / Q1 FY27 (19 each) and Q4 FY26 (2); Diversified and Forest Materials await results. No BSE XBRL parser.
+- **Quarterly fundamentals coverage is partial and third-party (expanded in Phase 9):** 7,714 Yahoo Finance fallback rows, 1,473 stocks, 7 quarters (Q4 FY25 → Q2 FY27), all CONSOLIDATED; **Q2 FY27 has 1,443 companies = 54.3% of the 2,659 active mainboard** (up from 586 / 22.04% before Phase 9; Q1 FY27 1,453; Q4 FY26 1,378). `filed_at` is NULL everywhere → post-result moves “—”; banks/NBFCs often lack revenue/operating profit; sector blended ranks exist for **20 of 22 sectors in Q2 FY27 and Q1 FY27** (Diversified and Forest Materials have 1 reported member each) and 3 in Q4 FY26. No BSE XBRL parser; Yahoo remains third-party, partial and Latest Available.
 - **Loaded-history high ≠ lifetime ATH** (stock history starts 23 Jun 2025); no 3Y/5Y returns on stock detail; swing scanner tables are long (176 daily / 355 weekly flagged at the last session); screeners are AND-only, size tiers use NSE index proxies (497 stocks), sector labels exist for 747 stocks.
 - **Institutional flows:** combined NSE provisional cash still holds only 1 session (24 Dec 2026) because NSE serves latest only; the separate Upstox `NSE_CASH` segment holds 30 NSE-only sessions and is never merged; NSDL FPI covers 112 fortnights (23-sector taxonomy); backtest maps 12 of 23 sectors (±₹1,000 cr threshold, SAME-fortnight contemporaneous, correlation not causation); flows are outside `daily`/`recompute` and refreshed with `sync-flows`.
 - **Carried from Phases 1–2:** 80 unverified price anomalies (18 active + 62 inactive/rights); 3 thin sectors (DIVERSIFIED, FOREST_MATERIALS, UTILITIES); RRG is an open approximation; no 7Y P/E bands (only 4 valuation sessions stored); sector index proxies for 11 of 22 sectors; index coverage nuance (daily snapshot through 24 Dec vs 33-index history, 147 of 169 indices with valuation); index history is price return; NSE endpoints need a residential IP; Neon free compute cold-start latency; harmless `pg-connection-string` SSL-mode notice in the web log; `neon_auth` schema (9 tables) unused.
@@ -263,18 +325,21 @@ As of 2026-12-28 (IST); latest completed stock session **24 Dec 2026** (25 Dec h
 | **P6** | `study_v1.0` — 20Y Parquet backfill, DuckDB 2.0.1 runner, Multibaggers, Comebacks, 7 Data Point cards, equal-weight theme baskets, custom theme curation | `/market-data` 4 tabs, `POST /api/research/themes`, `DELETE /api/research/themes/[slug]`, data-health/sources/methodology panels | archive 130.9 MB (160,744 index rows + 6,948,878 equity rows), `research_studies` 18 snapshots, `theme_baskets` 6 presets, sources 388–389, freshness `research_studies`; suite 96 tests |
 | **P7** | `ops_v1.0` — `alert-health`, `test-telegram`, `backup`, `restore`; `watchlists` + `journal_entries` tables; source 522 `ALPHADESK_OPS` | `/watchlist`, `/journal`, stock-detail star + “Log a trade”, Data Health Ops panel, passes: `/login`, middleware gate, auth APIs, security headers, footer Lock button | sources **23**, freshness **17** (`ops_health`, `ops_backups`), tables **26**, runs **437**, DB **435 MB** (42.5%); live backup 62.23 MB / 1,388,223 rows; suite 108 tests |
 | **P8** | `intraday_v1.0` — Upstox Market Quote v3 collector, `run_intraday_breadth`, `intraday-breadth` CLI, `IntradayConfig`, sources 776/777, freshness `intraday_breadth`; models `ScreenerPreset` + `IntradayBreadthSnapshot` | `/screeners` saved presets UI + APIs `/api/screener-presets`, `/api/screener-presets/[id]`; `/breadth` intraday section + chart; `/api/breadth` intraday payload; data-health tiles; methodology/footer/header updates | tables **28** (+`screener_presets`, `intraday_breadth_snapshots`), sources **25**, freshness **17** (intraday row only when job runs), runs **441**, DB **435 MB** (42.5%); suite 122 tests |
+| **P9** | `index_val_v1.0` — `IndexValuationHistory` model, `weekly_sample_dates`, `backfill_index_valuations`, `run_backfill_index_valuations`, `backfill-index-valuations` CLI, freshness `index_valuations`; expanded Yahoo quarterly results (`import-results-yahoo` + `recompute-fundamentals`) | Sectoral Shift 7/15/30 + Strong themes + My view (`/api/sectors/shift`); 7Y P/E band column/sort on `/sectors?tab=indices`; `/sectors?name=` detail; `/indices/<slug>` + `IndexPeChart`; methodology updates | tables **29** (+`index_valuation_history`, 40,238 rows), sources **25**, freshness **18**, suite 125 tests |
 
-Full details of each phase remain in `CHANGELOG.md` (v0.2.0–v0.9.0).
+Full details of each phase remain in `CHANGELOG.md` (v0.2.0–v0.10.0).
 
 ---
 
-## Open Items After Phase 8
+## Open Items After Phase 9
 
+0. **Phase 9 merged 2026-12-30.** Neon additive migration (`index_valuation_history`) was already applied.
 1. **Add and later remove local Mac cron entries** (`DEPLOYMENT.md` §3 and §3B): `daily` at 19:30 IST, `sync-flows` at 19:45 IST, `alert-health` at 19:50 IST (Mon–Fri) and a weekly `backup` (e.g. Sat 10:00). **Remove these crontab lines when local runs are no longer needed** so the Mac stops writing to Neon and calling Telegram. GitHub Actions does not run them.
    - **Optional Phase 8 intraday breadth** (`DEPLOYMENT.md` §3C): add `*/5 9-15 * * 1-5 … alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1` only if you want the intraday chart populated during market hours; it is **not installed** by default. It runs from the same Mac (Upstox token in root `.env`) and should be removed with the other cron entries when local runs stop.
 2. **Optional access gate:** set a long `APP_ACCESS_PIN` in Vercel (Production + Preview) and `web/.env.local`, then redeploy; the site is open without it. Locally the gate is off unless set in `web/.env.local`.
 3. **First GitHub Actions dispatch:** once the Actions secret `DATABASE_URL` is set (optional `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `UPSTOX_ANALYTICS_TOKEN`; variable `APP_BASE_URL`), run **Automated reports → Run workflow** and confirm an edition row appears in `/reports`.
 4. **Keep the local-only Phase 6 archive fresh:** after saving/editing/deleting a custom theme run `run-studies --skip-multibaggers --skip-comebacks --skip-data-points`; when new sessions should enter the 20Y archive run `backfill-history` then `run-studies` (optionally a local Saturday entry — remove it with the other cron lines when no longer needed).
 5. **Backup hygiene:** copy `data/backups/alphadesk-backup-*.jsonl.gz` off the Mac occasionally if the data matters; the retention is 7 archives and remote sync stays off.
-6. **Carried items:** quarterly fundamentals source revisit (user decision); optional AMFI half-yearly market-cap file to replace proxy cap tiers (497 stocks); 7Y P/E bands need accumulated valuation snapshots.
+6. **Carried items:** quarterly fundamentals source revisit (user decision); optional AMFI half-yearly market-cap file to replace proxy cap tiers (497 stocks); **7Y P/E bands delivered in Phase 9** (`index_valuations` archive) — optional: re-run `alphadesk backfill-index-valuations` periodically (e.g. monthly on the Mac) to extend the weekly archive, or add a cron line and remove it when no longer needed.
 7. **Phase 8 follow-up:** run a real market-hours `alphadesk intraday-breadth` (or install the optional cron line) to capture the first genuine intraday sample; the UI currently shows the honest empty/setup state until then.
+8. **Phase 9 remaining depth (not built — no free source / scope):** 69 industry groups (needs sub-industry taxonomy), big deals / FII shareholding screens, news + `/news/data` + studies explainer, `/portal`, IPO calendar, watchlist news/alerts, journal position-size tool, `/learn`, `/toolkit`, concall effort estimate, additional `/reports` items. See final Phase 9 feasibility notes.

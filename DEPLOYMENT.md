@@ -1,6 +1,6 @@
 # AlphaDesk — Deployment & Scheduling Guide
 
-Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + local backups), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers; **Phase 8** adds **saved screener presets** (web + Postgres only) and the **optional local-Mac intraday breadth job** (`alphadesk intraday-breadth`, §3C).
+Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + local backups), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers; **Phase 8** adds **saved screener presets** (web + Postgres only) and the **optional local-Mac intraday breadth job** (`alphadesk intraday-breadth`, §3C); **Phase 9** adds **index valuation history** (`index_valuation_history`, `alphadesk backfill-index-valuations`, optional periodic local refresh, §3D), sector/index detail pages and 7-year P/E bands. Phase 9 is **uncommitted** until the user commits/pushes to `main` (Vercel auto-deploys).
 
 | Piece | Where it runs | Free tier | Role |
 |---|---|---|---|
@@ -218,6 +218,9 @@ which are not in the shipped `launchd` template):
 
 # --- optional Phase 8 intraday breadth (every 5 min, Mon-Fri 09:15-15:30 IST; NOT installed by default — see §3C) ---
 # */5 9-15 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1
+
+# --- optional Phase 9 weekly P/E archive refresh (Saturday 10:30 IST; NOT installed by default — see §3D) ---
+# 30 10 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backfill-index-valuations --years 7 >> ../data/index_val_cron.log 2>&1
 ```
 
 What each line does and why the order matters:
@@ -230,6 +233,7 @@ What each line does and why the order matters:
 | 10:00 | Sat | `alphadesk backup` | Writes `data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`, prunes to the last 7, logs `backup` run + `ops_backups` freshness (see §3B). |
 | 11:00 | Sat (optional) | `backfill-history` && `run-studies` | Local-only Phase 6 refresh; can take a while when fetching new sessions for 2,659 symbols. Remove this line too when local runs are no longer needed. |
 | Every 5 min 09:15–15:30 | Mon–Fri (optional, **not installed**) | `alphadesk intraday-breadth` | Phase 8 `intraday_v1.0` aggregate sample per 5-min slot; guards skip holidays/outside session with no writes. Needs `UPSTOX_ANALYTICS_TOKEN` in root `.env`. See §3C. Remove with the other lines when local runs are no longer needed. |
+| 10:30 | Sat (optional, **not installed**) | `alphadesk backfill-index-valuations --years 7` | Phase 9 `index_val_v1.0` weekly NSE valuation archive refresh (idempotent upsert; one-time 7Y backfill already loaded: 40,238 rows). See §3D. Remove with the other lines when local runs are no longer needed. |
 
 Notes:
 
@@ -255,7 +259,7 @@ Notes:
 > rm -f ~/Library/LaunchAgents/com.alphadesk.eod.plist
 > ```
 >
-> Nothing else in AlphaDesk depends on the Mac once these are removed: GitHub Actions keeps running the three report editions, the Vercel site keeps serving whatever is already in Neon, and only the NSE EOD/flows refresh, NSE-dependent studies, health alerts and any optional intraday breadth samples stop. (GitHub Actions is scheduled in `.github/workflows/reports.yml` and is *not* run from the Mac.) **If you added the optional Phase 8 intraday line (§3C), remove it here too.**
+> Nothing else in AlphaDesk depends on the Mac once these are removed: GitHub Actions keeps running the three report editions, the Vercel site keeps serving whatever is already in Neon, and only the NSE EOD/flows refresh, NSE-dependent studies, health alerts, any optional intraday breadth samples and any optional index-valuation archive refresh stop. (GitHub Actions is scheduled in `.github/workflows/reports.yml` and is *not* run from the Mac.) **If you added the optional Phase 8 intraday line (§3C), remove it here too.**
 
 ---
 
@@ -352,11 +356,28 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 ```
 
 - **Format:** a single gzip JSON Lines file (`alphadesk-jsonl-v1`) — header with table/column order; one `{"t":"<table>","r":[...]}` line per row in foreign-key-safe order; footer with per-table row counts, total rows, SHA-256 and byte size. It is a **logical snapshot**, independent of the local PostgreSQL client version (local `pg_dump` v17 cannot dump Neon Postgres 18.7; this replaced it).
-- **What it covers:** every table in `public` (26 when the first live backup ran on 28 Dec 2026; 28 after Phase 8 added `screener_presets` and `intraday_breadth_snapshots`), read in one consistent pass. **Not included:** the `neon_auth` schema, roles/grants, sequences (restore resets Postgres serial sequences), and anything outside the public schema.
+- **What it covers:** every table in `public` (26 when the first live backup ran on 28 Dec 2026; 28 after Phase 8 added `screener_presets` and `intraday_breadth_snapshots`; 29 after Phase 9 added `index_valuation_history`), read in one consistent pass. **Not included:** the `neon_auth` schema, roles/grants, sequences (restore resets Postgres serial sequences), and anything outside the public schema.
 - **Retention:** keeps the newest `backup_keep` (7) archives in `data/backups/` and deletes older `alphadesk-backup-*.jsonl.gz` files it manages (only in the chosen `--out` directory).
 - **State:** logs a `backup` row in `ingestion_runs` and updates `ops_backups` freshness (`Current` on success; `Update Failed` on failure) with file name, size, total rows, table count, per-table row counts, SHA-256 and the restore command.
 - **Restore:** validates the header, opens one transaction, and inserts rows with `ON CONFLICT DO NOTHING` (additive) or, with `--replace`, deletes rows from the archive's tables in child-first order first — then resets sequences. `--yes` is required to actually write (it refuses to run without it); without `--replace` it merges into existing data. **Restore has been exercised on SQLite in the test suite only — never run it against live Neon.** To restore a real loss, prefer creating a fresh Neon branch/database, restoring there, and repointing `DATABASE_URL`.
 - **Local-only and unencrypted:** archives stay on the Mac under `data/backups/` (git-ignored), no off-site sync (`remote_sync: off` in `ops_backups`). Copy them to your own encrypted storage if the Mac's disk alone is not enough; treat the file as sensitive — it contains the full database (prices, reports, your journal notes). A backup with a lost or stale state is a warning, not an error: run `alphadesk backup` manually.
+
+---
+
+## 3D. Phase 9 index valuation archive (`index_val_v1.0`)
+
+The 7-year P/E band on `/sectors?tab=indices` and `/indices/<slug>` reads `index_valuation_history` — weekly NSE `ind_close_all_DDMMYYYY.csv` archive samples (one per ISO week; up to 5 weekdays walked back on a holiday/404), never `index_daily`. The 7-year backfill is already loaded in Neon (40,238 rows, 169 indices, 2020-01-03 → 2026-12-24, 32,581 with P/E; 111 indices have ≥104 weekly samples). No new data source was registered (rows use `NSE_INDICES_ARCHIVE`, id 3); freshness key `index_valuations` is written by the job.
+
+```bash
+cd "/Users/travelandfood/Desktop/Alpha Project/engine"
+.venv/bin/alphadesk backfill-index-valuations --years 7            # idempotent upsert; safe to re-run
+.venv/bin/alphadesk backfill-index-valuations --start 2026-01-01 --end 2026-12-31   # explicit window
+```
+
+- **Needs a residential IP** (NSE archive files are blocked from cloud IPs, so this is local-Mac only, like `daily`).
+- **Optional weekly cron (not installed):** `30 10 * * 6 … alphadesk backfill-index-valuations --years 7 >> ../data/index_val_cron.log 2>&1` — extends the archive by the latest week. **Remove it with the other cron entries when local runs are no longer needed** (see §3).
+- **Schema:** `index_valuation_history` was added additively by `alphadesk init-db`; Vercel does **not** run migrations, but the table already exists in Neon. If restoring the local PostgreSQL 17 backup, run `alphadesk init-db` there first.
+- **Limits:** weekly granularity, no data before Jan 2020, bands need ≥104 samples (58 of 169 indices currently show “—”; 23 have no P/E), P/B and dividend-yield history are not stored.
 
 ---
 
@@ -518,6 +539,7 @@ curl -s https://<your-app>/api/breadth | head -c 400
 - [ ] **Phase 7 ops live check:** `cd engine && .venv/bin/alphadesk alert-health --dry-run` prints `OK` with no sends; `test-telegram` arrives in your chat; `ls -lh ../data/backups/` shows the latest `.jsonl.gz`; `/data-health` Operations panel agrees.
 - [ ] **Phase 8 presets:** `/screeners?view=custom` → save a filter set under a name → appears in the saved list and on the Presets tab strip → Apply reopens the custom screen with the filters → inline rename persists after reload → delete asks for confirmation and removes it. `/data-health` shows the Saved screener presets tile.
 - [ ] **Phase 8 intraday breadth:** `/breadth` shows the intraday section — the honest “No intraday samples stored yet” panel until the optional job runs, then chart + 5 stat tiles + recent samples table + freshness badge. `alphadesk intraday-breadth --dry-run` prints totals/batches and writes nothing; a real run during market hours stores one row and marks `intraday_breadth` Current. `/data-health` shows the Intraday breadth samples tile.
+- [ ] **Phase 9 sectors & indices:** `/sectors` overview titles open `/sectors?name=…` (stat tiles, 7/15/30 rank trail, linked index where present, quarterly fundamentals, top results, members, events); `/sectors?tab=shift` has the 7 / 15 / 30-session toggle, Strong themes upcoming and My view date picker calling `/api/sectors/shift`; `/sectors?tab=indices` has the sortable 7Y P/E band column (e.g. Nifty 50 `Cheap · 13th pct · n=365`) and “7Y P/E bands available” tile; `/indices/nifty-50` shows the P/E history chart + thresholds + constituents, `/indices/nifty-it` shows the honest no-constituent panel, an unknown slug shows the not-found page; `/methodology` documents `index_val_v1.0` and 7/15/30 shift.
 - [ ] **Access gate (if `APP_ACCESS_PIN` set):** logged-out browser is redirected to `/login`; wrong PIN shows “Incorrect PIN.”; correct PIN lands on the page you asked for; API without cookie returns `401`; footer shows **Lock app** and it returns you to `/login`. With `APP_ACCESS_PIN` unset, `/login` says the gate is off and everything is open.
 - [ ] `/flows` cash tab offers the segment selector (`CASH_PROVISIONAL` 1 session vs `NSE_CASH` 30 sessions) and never blends them.
 - [ ] Actions run from §2.3 completes and a new row appears in `/reports`.

@@ -224,6 +224,28 @@ class IndexDaily(Base):
     __table_args__ = (Index("ix_index_daily_trade_date", "trade_date"),)
 
 
+class IndexValuationHistory(Base):
+    """Weekly NSE index valuation samples from the public ind_close_all archive (index_val_v1.0).
+
+    Kept separate from ``index_daily`` so the official Nifty Indices OHLC history and daily
+    snapshot rows are never overwritten. Used for the trailing 7-year P/E percentile band on
+    every tracked index that appears in the archive.
+    """
+
+    __tablename__ = "index_valuation_history"
+
+    index_id: Mapped[int] = mapped_column(ForeignKey("indices.index_id"), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    close: Mapped[float | None] = mapped_column(Float)
+    pct_change: Mapped[float | None] = mapped_column(Float)
+    pe_ratio: Mapped[float | None] = mapped_column(Float)
+    pb_ratio: Mapped[float | None] = mapped_column(Float)
+    div_yield: Mapped[float | None] = mapped_column(Float)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("data_sources.source_id"))
+
+    __table_args__ = (Index("ix_index_valuation_history_date", "trade_date"),)
+
+
 # --- Group 4: Derived Indicators & Market Breadth ---
 
 

@@ -1,9 +1,10 @@
 """NSE index collectors.
 
 Two official sources are used:
-1. NSE daily all-indices snapshot (`ind_close_all_DDMMYYYY.csv`): latest session only,
-   includes P/E, P/B and dividend yield for ~146 indices. Historical dates 404 on the
-   archive, so it is only treated as a current-day enrichment.
+1. NSE daily all-indices snapshot (`ind_close_all_DDMMYYYY.csv`): latest session plus, via
+   the nsearchives archive, older dated files. Includes close, P/E, P/B and dividend yield
+   for ~146 indices. The latest session enriches ``index_daily``; weekly samples from the
+   archive are stored in ``index_valuation_history`` for the 7-year P/E band.
 2. Nifty Indices historical portal (`BackPage/getHistoricaldatatabletoString`): official
    OHLC history for broad, sectoral and benchmark indices. Used to backfill index_daily
    for the 18-month warm-up window. It does not provide P/E, P/B or yield.
@@ -17,17 +18,17 @@ import json
 import logging
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import requests
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Connection
 
 from alphadesk.collectors.http_client import PoliteHttpClient, SourceBlockedError, SourceNotFoundError
 from alphadesk.db import upsert_rows
-from alphadesk.models import IndexDaily, IndexMaster
+from alphadesk.models import IndexDaily, IndexMaster, IndexValuationHistory
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +255,123 @@ def sync_daily_indices(
         conflict_cols=["index_id", "trade_date"],
     )
     return len(parsed), upserted
+
+
+def weekly_sample_dates(start: date, end: date) -> list[date]:
+    """Return one target date per ISO week (Friday, capped at ``end``) between start and end.
+
+    Holidays return 404 on the archive; the caller walks back up to a few weekdays to find
+    the last trading session of that week.
+    """
+    if end < start:
+        return []
+    cur = start
+    # First Friday on or after start (weekday(): Mon=0 … Fri=4)
+    cur += timedelta(days=(4 - cur.weekday()) % 7)
+    out: list[date] = []
+    while cur <= end:
+        out.append(cur)
+        cur += timedelta(days=7)
+    return out
+
+
+def backfill_index_valuations(
+    conn: Connection,
+    client: PoliteHttpClient,
+    start: date,
+    end: date,
+    source_id: int | None,
+) -> dict[str, Any]:
+    """Download weekly NSE ``ind_close_all`` archive files into ``index_valuation_history``.
+
+    Only indices already tracked in ``indices`` are stored. A missing Friday (holiday or no
+    archive) walks back up to a few weekdays to the last available session of that week.
+    """
+    existing = {
+        r.symbol: r.index_id
+        for r in conn.execute(select(IndexMaster.index_id, IndexMaster.symbol)).all()
+    }
+    targets = weekly_sample_dates(start, end)
+    days_ok = 0
+    days_missing: list[str] = []
+    rows_in = 0
+    rows_upserted = 0
+    used_dates: set[date] = set()
+
+    for target in targets:
+        raw: bytes | None = None
+        actual: date | None = None
+        # Friday first, then walk back over the week (Sat/Sun skipped by looking at weekdays)
+        probe = target
+        tries = 0
+        while tries < 5 and probe >= start:
+            if probe.weekday() < 5:
+                try:
+                    raw, _ = client.fetch_cached(
+                        index_close_url(probe),
+                        f"indices/archive/{probe.strftime('%Y-%m-%d')}.csv",
+                    )
+                    actual = probe
+                    break
+                except SourceNotFoundError:
+                    probe -= timedelta(days=1)
+                    tries += 1
+                    continue
+                except Exception as exc:  # noqa: BLE001 - record and continue with later weeks
+                    logger.warning("Index valuation archive failed for %s: %s", probe, exc)
+                    probe -= timedelta(days=1)
+                    tries += 1
+                    continue
+            probe -= timedelta(days=1)
+        if raw is None or actual is None:
+            days_missing.append(target.isoformat())
+            continue
+        parsed = parse_index_close_csv(raw)
+        day_rows: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for r in parsed:
+            idx_id = existing.get(r["symbol"])
+            if idx_id is None or idx_id in seen:
+                continue
+            seen.add(idx_id)
+            day_rows.append(
+                {
+                    "index_id": idx_id,
+                    "trade_date": actual,
+                    "close": r["close"],
+                    "pct_change": r["pct_change"],
+                    "pe_ratio": r["pe_ratio"],
+                    "pb_ratio": r["pb_ratio"],
+                    "div_yield": r["div_yield"],
+                    "source_id": source_id,
+                }
+            )
+        if not day_rows:
+            days_missing.append(target.isoformat())
+            continue
+        rows_in += len(day_rows)
+        rows_upserted += upsert_rows(
+            conn,
+            IndexValuationHistory.__table__,
+            day_rows,
+            conflict_cols=["index_id", "trade_date"],
+        )
+        used_dates.add(actual)
+        days_ok += 1
+
+    hist_min, hist_max = conn.execute(
+        select(func.min(IndexValuationHistory.trade_date), func.max(IndexValuationHistory.trade_date))
+    ).one()
+    return {
+        "weeks_requested": len(targets),
+        "weeks_ok": days_ok,
+        "weeks_missing": days_missing,
+        "rows_in": rows_in,
+        "rows_upserted": rows_upserted,
+        "history_start": hist_min.isoformat() if hist_min else None,
+        "history_end": hist_max.isoformat() if hist_max else None,
+        "sample_dates": len(used_dates),
+    }
 
 
 # ---------------------------------------------------------------------------

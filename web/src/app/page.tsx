@@ -159,8 +159,8 @@ export default async function DashboardPage() {
     pct_above_50dma:
       r.pct_above_50dma === null ? null : Math.round(r.pct_above_50dma * 10) / 10,
     n_elig_50dma: r.n_elig_50dma,
-  }));
-  const heatStats = heatDistribution(heatRows);
+  })) ?? [];
+  const heatStats = heatRows.length > 0 ? heatDistribution(heatRows) : { weak: 0, mixed: 0, strong: 0, median: null };
 
   const hlItems =
     latest === null

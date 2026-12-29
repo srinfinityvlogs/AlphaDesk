@@ -793,6 +793,11 @@ export interface SectorOverviewRow {
   name: string;
   rank_pos: number | null;
   rank_change_15d: number | null;
+  rank_7d_ago: number | null;
+  rank_15d_ago: number | null;
+  rank_30d_ago: number | null;
+  rank_change_7d: number | null;
+  rank_change_30d: number | null;
   rs: number | null;
   rs_ratio: number | null;
   rs_momentum: number | null;
@@ -816,6 +821,8 @@ export interface SectorBenchmarkSnapshot {
   name: string;
   trade_date: string;
   first_date: string;
+  /** Trade dates of the rank 7 / 15 / 30 sessions ago (null when history is too short). */
+  as_of: { d7: string | null; d15: string | null; d30: string | null };
   rows: SectorOverviewRow[];
 }
 
@@ -841,6 +848,7 @@ async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
     sector_id: number;
     code: string;
     name: string;
+    benchmark_index_id: number;
     benchmark_symbol: string;
     benchmark_name: string;
     trade_date: string;
@@ -876,6 +884,7 @@ async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
       WHERE timeframe = 'daily'
     )
     SELECT s.sector_id, s.code, s.name,
+           m.benchmark_index_id,
            b.symbol AS benchmark_symbol, b.name AS benchmark_name,
            m.trade_date::text AS trade_date, bounds.first_date,
            m.rs, m.rs_ratio, m.rs_momentum, m.quadrant, m.rank_pos, m.rank_change_15d,
@@ -893,6 +902,7 @@ async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
   `);
 
   const bySymbol = new Map<string, SectorBenchmarkSnapshot>();
+  const benchIdBySymbol = new Map<string, number>();
   for (const r of rows) {
     let snap = bySymbol.get(r.benchmark_symbol);
     if (!snap) {
@@ -901,9 +911,11 @@ async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
         name: r.benchmark_name,
         trade_date: r.trade_date,
         first_date: r.first_date,
+        as_of: { d7: null, d15: null, d30: null },
         rows: [],
       };
       bySymbol.set(r.benchmark_symbol, snap);
+      benchIdBySymbol.set(r.benchmark_symbol, r.benchmark_index_id);
     }
     snap.rows.push({
       sector_id: r.sector_id,
@@ -911,6 +923,11 @@ async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
       name: r.name,
       rank_pos: intOrNull(r.rank_pos),
       rank_change_15d: intOrNull(r.rank_change_15d),
+      rank_7d_ago: null,
+      rank_15d_ago: null,
+      rank_30d_ago: null,
+      rank_change_7d: null,
+      rank_change_30d: null,
       rs: numOrNull(r.rs),
       rs_ratio: numOrNull(r.rs_ratio),
       rs_momentum: numOrNull(r.rs_momentum),
@@ -930,9 +947,433 @@ async function getSectorsOverviewImpl(): Promise<SectorBenchmarkSnapshot[]> {
     });
   }
 
+  // 7 / 15 / 30-session rank history (daily rows already stored by recompute_sectors).
+  if (bySymbol.size > 0) {
+    const hist = await query<{
+      sector_id: number;
+      benchmark_index_id: number;
+      trade_date: string;
+      rank_pos: number | null;
+    }>(`
+      SELECT m.sector_id, m.benchmark_index_id, m.trade_date::text AS trade_date, m.rank_pos
+      FROM sector_metrics_daily m
+      WHERE m.timeframe = 'daily' AND m.rank_pos IS NOT NULL
+        AND m.trade_date >= (
+          SELECT MAX(trade_date) FROM sector_metrics_daily WHERE timeframe = 'daily'
+        ) - INTERVAL '85 days'
+      ORDER BY m.benchmark_index_id, m.trade_date
+    `);
+    const datesByBench = new Map<number, string[]>();
+    const seenDates = new Map<number, Set<string>>();
+    const rankMap = new Map<string, Map<string, number>>();
+    for (const h of hist) {
+      let seen = seenDates.get(h.benchmark_index_id);
+      if (!seen) {
+        seen = new Set<string>();
+        seenDates.set(h.benchmark_index_id, seen);
+        datesByBench.set(h.benchmark_index_id, []);
+      }
+      if (!seen.has(h.trade_date)) {
+        seen.add(h.trade_date);
+        datesByBench.get(h.benchmark_index_id)!.push(h.trade_date);
+      }
+      if (h.rank_pos !== null) {
+        const key = `${h.benchmark_index_id}:${h.sector_id}`;
+        let m = rankMap.get(key);
+        if (!m) {
+          m = new Map<string, number>();
+          rankMap.set(key, m);
+        }
+        m.set(h.trade_date, h.rank_pos);
+      }
+    }
+    for (const snap of bySymbol.values()) {
+      const benchId = benchIdBySymbol.get(snap.symbol);
+      const dates = benchId !== undefined ? (datesByBench.get(benchId) ?? []) : [];
+      const curIdx = dates.indexOf(snap.trade_date);
+      const dateAt = (n: number): string | null => (curIdx >= n ? dates[curIdx - n] : null);
+      snap.as_of = { d7: dateAt(7), d15: dateAt(15), d30: dateAt(30) };
+      for (const row of snap.rows) {
+        const m = rankMap.get(`${benchId}:${row.sector_id}`);
+        const at = (d: string | null): number | null => (d === null || !m ? null : (m.get(d) ?? null));
+        row.rank_7d_ago = at(snap.as_of.d7);
+        row.rank_15d_ago = at(snap.as_of.d15);
+        row.rank_30d_ago = at(snap.as_of.d30);
+        row.rank_change_7d =
+          row.rank_7d_ago !== null && row.rank_pos !== null ? row.rank_7d_ago - row.rank_pos : null;
+        const change15 =
+          row.rank_15d_ago !== null && row.rank_pos !== null ? row.rank_15d_ago - row.rank_pos : null;
+        row.rank_change_15d = change15 ?? row.rank_change_15d;
+        row.rank_change_30d =
+          row.rank_30d_ago !== null && row.rank_pos !== null ? row.rank_30d_ago - row.rank_pos : null;
+      }
+    }
+  }
+
   return RRG_BENCHMARK_SYMBOLS.map((s) => bySymbol.get(s)).filter(
     (s): s is SectorBenchmarkSnapshot => Boolean(s && s.rows.length > 0),
   );
+}
+
+export interface SectorShiftSinceRow {
+  sector_id: number;
+  code: string;
+  name: string;
+  rank_now: number | null;
+  rank_then: number | null;
+  change: number | null;
+  ret_4w: number | null;
+  rs_ratio: number | null;
+  quadrant: string | null;
+}
+
+export interface SectorShiftSincePayload {
+  benchmark: string;
+  benchmarkName: string;
+  currentDate: string | null;
+  sinceDate: string | null;
+  firstDate: string | null;
+  rows: SectorShiftSinceRow[];
+}
+
+/** Rank on the latest snapshot vs the nearest stored session on or before `sinceIso`. */
+async function getSectorShiftSinceImpl(
+  benchmark: string,
+  sinceIso: string,
+): Promise<SectorShiftSincePayload> {
+  const raw = await query<{
+    sector_id: number;
+    code: string;
+    name: string;
+    rank_now: number | null;
+    rank_then: number | null;
+    ret_4w: number | null;
+    rs_ratio: number | null;
+    quadrant: string | null;
+    current_date: string | null;
+    since_date: string | null;
+    benchmark_name: string | null;
+    first_date: string | null;
+  }>(
+    `
+    WITH b AS (
+      SELECT index_id, name FROM indices WHERE symbol = $1 LIMIT 1
+    ),
+    cur AS (
+      SELECT MAX(m.trade_date) AS d
+      FROM sector_metrics_daily m JOIN b ON b.index_id = m.benchmark_index_id
+      WHERE m.timeframe = 'daily' AND m.rank_pos IS NOT NULL
+    ),
+    ref AS (
+      SELECT MAX(m.trade_date) AS d
+      FROM sector_metrics_daily m JOIN b ON b.index_id = m.benchmark_index_id
+      WHERE m.timeframe = 'daily' AND m.rank_pos IS NOT NULL AND m.trade_date <= $2::date
+    ),
+    firstd AS (
+      SELECT MIN(trade_date) AS first_date FROM sector_metrics_daily WHERE timeframe = 'daily'
+    )
+    SELECT s.sector_id, s.code, s.name,
+           c.rank_pos AS rank_now, t.rank_pos AS rank_then,
+           c.ret_4w, c.rs_ratio, c.quadrant,
+           cur.d::text AS current_date, ref.d::text AS since_date,
+           (SELECT name FROM b) AS benchmark_name,
+           firstd.first_date::text AS first_date
+    FROM sectors s
+    CROSS JOIN cur
+    CROSS JOIN ref
+    CROSS JOIN firstd
+    LEFT JOIN sector_metrics_daily c
+      ON c.sector_id = s.sector_id
+     AND c.benchmark_index_id = (SELECT index_id FROM b)
+     AND c.timeframe = 'daily'
+     AND c.trade_date = cur.d
+    LEFT JOIN sector_metrics_daily t
+      ON t.sector_id = s.sector_id
+     AND t.benchmark_index_id = (SELECT index_id FROM b)
+     AND t.timeframe = 'daily'
+     AND t.trade_date = ref.d
+    ORDER BY s.name ASC
+    `,
+    [benchmark, sinceIso],
+  );
+
+  const rows: SectorShiftSinceRow[] = raw.map((r) => {
+    const now = intOrNull(r.rank_now);
+    const then = intOrNull(r.rank_then);
+    return {
+      sector_id: r.sector_id,
+      code: r.code,
+      name: r.name,
+      rank_now: now,
+      rank_then: then,
+      change: now !== null && then !== null ? then - now : null,
+      ret_4w: numOrNull(r.ret_4w),
+      rs_ratio: numOrNull(r.rs_ratio),
+      quadrant: r.quadrant,
+    };
+  });
+
+  return {
+    benchmark,
+    benchmarkName: raw[0]?.benchmark_name ?? benchmark,
+    currentDate: raw[0]?.current_date ?? null,
+    sinceDate: raw[0]?.since_date ?? null,
+    firstDate: raw[0]?.first_date ?? null,
+    rows,
+  };
+}
+
+export interface SectorDetailFundamental {
+  period_end: string;
+  fy_label: string;
+  reported_count: number;
+  total_members: number;
+  median_sales_yoy_pct: number | null;
+  median_profit_yoy_pct: number | null;
+  total_revenue_cr: number | null;
+  total_net_profit_cr: number | null;
+  median_opm_pct: number | null;
+  profit_up_count: number | null;
+  profit_down_count: number | null;
+  blended_score: number | null;
+  blended_rank: number | null;
+}
+
+export interface SectorDetailResult {
+  symbol: string;
+  company_name: string;
+  period_end: string;
+  fy_label: string;
+  revenue_cr: number | null;
+  net_profit_cr: number | null;
+  sales_yoy_pct: number | null;
+  profit_yoy_pct: number | null;
+  profit_turn_flag: string | null;
+}
+
+export interface SectorDetailEvent {
+  symbol: string;
+  company_name: string;
+  event_date: string;
+  event_type: string;
+  title: string | null;
+}
+
+export interface SectorDetailPayload {
+  sector: {
+    sector_id: number;
+    code: string;
+    name: string;
+    linked_index_symbol: string | null;
+    linked_index_name: string | null;
+  };
+  benchmarkSymbol: string | null;
+  benchmarkName: string | null;
+  benchmarks: Array<{ symbol: string; name: string }>;
+  firstDate: string | null;
+  tradeDate: string | null;
+  sectorCount: number;
+  snapshot: SectorOverviewRow | null;
+  linkedIndex: IndexValuationRow | null;
+  fundamentals: SectorDetailFundamental[];
+  latestQuarter: string | null;
+  topResults: SectorDetailResult[];
+  constituents: IndexConstituentRow[];
+  upcomingEvents: SectorDetailEvent[];
+}
+
+/** Sector detail page payload (`/sectors?name=…`), all calculated from stored tables. */
+async function getSectorDetailImpl(
+  identifier: string,
+  benchmark?: string | null,
+): Promise<SectorDetailPayload | null> {
+  const ident = identifier.trim();
+  if (!ident) return null;
+  const secRows = await query<{
+    sector_id: number;
+    code: string;
+    name: string;
+    linked_index_symbol: string | null;
+    linked_index_name: string | null;
+  }>(`
+    SELECT s.sector_id, s.code, s.name,
+           i.symbol AS linked_index_symbol, i.name AS linked_index_name
+    FROM sectors s
+    LEFT JOIN indices i ON i.index_id = s.linked_index_id
+    WHERE lower(s.name) = lower($1)
+       OR lower(s.code) = lower($1)
+       OR lower(s.code) = lower(replace($1, ' ', '_'))
+    LIMIT 1
+  `, [ident]);
+  const sector = secRows[0];
+  if (!sector) return null;
+
+  const [snapshots, fundRows, topRows, constRows, eventRows, indicesPayload] = await Promise.all([
+    getSectorsOverview(),
+    query<{
+      period_end: string;
+      fy_label: string;
+      reported_count: number;
+      total_members: number;
+      median_sales_yoy_pct: number | null;
+      median_profit_yoy_pct: number | null;
+      total_revenue_cr: number | null;
+      total_net_profit_cr: number | null;
+      median_opm_pct: number | null;
+      profit_up_count: number | null;
+      profit_down_count: number | null;
+      blended_score: number | null;
+      blended_rank: number | null;
+    }>(`
+      SELECT period_end::text AS period_end, fy_label, reported_count, total_members,
+             median_sales_yoy_pct, median_profit_yoy_pct, total_revenue_cr, total_net_profit_cr,
+             median_opm_pct, profit_up_count, profit_down_count, blended_score, blended_rank
+      FROM sector_fundamentals_quarterly
+      WHERE sector_id = $1
+      ORDER BY period_end DESC
+      LIMIT 4
+    `, [sector.sector_id]),
+    query<{
+      symbol: string;
+      company_name: string;
+      period_end: string;
+      fy_label: string;
+      revenue_cr: number | null;
+      net_profit_cr: number | null;
+      sales_yoy_pct: number | null;
+      profit_yoy_pct: number | null;
+      profit_turn_flag: string | null;
+    }>(`
+      WITH latest AS (
+        SELECT MAX(fr.period_end) AS period_end
+        FROM financial_results fr
+        JOIN stocks s ON s.stock_id = fr.stock_id
+        WHERE s.sector_id = $1
+      )
+      SELECT s.symbol, s.company_name, fr.period_end::text AS period_end, fr.fy_label,
+             fr.revenue_cr, fr.net_profit_cr, fr.sales_yoy_pct, fr.profit_yoy_pct, fr.profit_turn_flag
+      FROM financial_results fr
+      JOIN stocks s ON s.stock_id = fr.stock_id
+      WHERE s.sector_id = $1 AND fr.period_end = (SELECT period_end FROM latest)
+      ORDER BY fr.profit_yoy_pct DESC NULLS LAST, fr.revenue_cr DESC NULLS LAST, s.symbol ASC
+      LIMIT 8
+    `, [sector.sector_id]),
+    query<{
+      symbol: string;
+      company_name: string;
+      sector_name: string | null;
+      close: number | null;
+      ret_1d: number | null;
+      ret_1m: number | null;
+      rsi_14: number | null;
+      pct_from_52wh: number | null;
+      at20_cr: number | null;
+      stage: string | null;
+    }>(`
+      SELECT s.symbol, s.company_name, sec.name AS sector_name,
+             dp.close, si.ret_1d, si.ret_1m, si.rsi_14, si.pct_from_52wh, si.at20_cr, si.stage
+      FROM stocks s
+      LEFT JOIN sectors sec ON sec.sector_id = s.sector_id
+      LEFT JOIN LATERAL (
+        SELECT close FROM daily_prices WHERE stock_id = s.stock_id ORDER BY trade_date DESC LIMIT 1
+      ) dp ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT ret_1d, ret_1m, rsi_14, pct_from_52wh, at20_cr, stage
+        FROM stock_indicators_daily WHERE stock_id = s.stock_id ORDER BY trade_date DESC LIMIT 1
+      ) si ON TRUE
+      WHERE s.sector_id = $1 AND s.is_active AND NOT s.is_etf_or_reit
+      ORDER BY COALESCE(si.at20_cr, 0) DESC, s.symbol ASC
+      LIMIT 300
+    `, [sector.sector_id]),
+    query<{
+      symbol: string;
+      company_name: string;
+      event_date: string;
+      event_type: string;
+      title: string | null;
+    }>(`
+      SELECT s.symbol, s.company_name, ce.event_date::text AS event_date, ce.event_type, ce.title
+      FROM corporate_events ce
+      JOIN stocks s ON s.stock_id = ce.stock_id
+      WHERE s.sector_id = $1 AND s.is_active AND ce.event_date >= CURRENT_DATE
+      ORDER BY ce.event_date ASC, s.symbol ASC
+      LIMIT 8
+    `, [sector.sector_id]),
+    sector.linked_index_symbol ? getIndicesValuation() : Promise.resolve(null),
+  ]);
+
+  const preferred =
+    (benchmark ? snapshots.find((s) => s.symbol === benchmark) : undefined) ??
+    snapshots.find((s) => s.symbol === "NIFTY_TOTAL_MARKET") ??
+    snapshots[0] ??
+    null;
+  const snapshot =
+    snapshots
+      .map((s) => ({ s, row: s.rows.find((r) => r.sector_id === sector.sector_id) ?? null }))
+      .find((x) => preferred && x.s.symbol === preferred.symbol && x.row) ?? null;
+  const chosen = snapshot?.s ?? preferred;
+  const row = snapshot?.row ?? (preferred ? preferred.rows.find((r) => r.sector_id === sector.sector_id) ?? null : null);
+  const constMap = constRows.map((c) => ({
+    symbol: c.symbol,
+    company_name: c.company_name,
+    sector_name: c.sector_name,
+    close: numOrNull(c.close),
+    ret_1d: numOrNull(c.ret_1d),
+    ret_1m: numOrNull(c.ret_1m),
+    rsi_14: numOrNull(c.rsi_14),
+    pct_from_52wh: numOrNull(c.pct_from_52wh),
+    at20_cr: numOrNull(c.at20_cr),
+    stage: c.stage,
+  }));
+
+  return {
+    sector,
+    benchmarkSymbol: chosen?.symbol ?? null,
+    benchmarkName: chosen?.name ?? null,
+    benchmarks: snapshots.map((s) => ({ symbol: s.symbol, name: s.name })),
+    firstDate: chosen?.first_date ?? null,
+    tradeDate: chosen?.trade_date ?? null,
+    sectorCount: chosen?.rows.length ?? 0,
+    snapshot: row,
+    linkedIndex: sector.linked_index_symbol
+      ? (indicesPayload?.rows.find((r) => r.symbol === sector.linked_index_symbol) ?? null)
+      : null,
+    fundamentals: fundRows.map((f) => ({
+      period_end: f.period_end,
+      fy_label: f.fy_label,
+      reported_count: num(f.reported_count),
+      total_members: num(f.total_members),
+      median_sales_yoy_pct: numOrNull(f.median_sales_yoy_pct),
+      median_profit_yoy_pct: numOrNull(f.median_profit_yoy_pct),
+      total_revenue_cr: numOrNull(f.total_revenue_cr),
+      total_net_profit_cr: numOrNull(f.total_net_profit_cr),
+      median_opm_pct: numOrNull(f.median_opm_pct),
+      profit_up_count: intOrNull(f.profit_up_count),
+      profit_down_count: intOrNull(f.profit_down_count),
+      blended_score: numOrNull(f.blended_score),
+      blended_rank: intOrNull(f.blended_rank),
+    })),
+    latestQuarter: topRows[0]?.period_end ?? fundRows[0]?.period_end ?? null,
+    topResults: topRows.map((r) => ({
+      symbol: r.symbol,
+      company_name: r.company_name,
+      period_end: r.period_end,
+      fy_label: r.fy_label,
+      revenue_cr: numOrNull(r.revenue_cr),
+      net_profit_cr: numOrNull(r.net_profit_cr),
+      sales_yoy_pct: numOrNull(r.sales_yoy_pct),
+      profit_yoy_pct: numOrNull(r.profit_yoy_pct),
+      profit_turn_flag: r.profit_turn_flag,
+    })),
+    constituents: constMap,
+    upcomingEvents: eventRows.map((e) => ({
+      symbol: e.symbol,
+      company_name: e.company_name,
+      event_date: e.event_date,
+      event_type: e.event_type,
+      title: e.title,
+    })),
+  };
 }
 
 export interface RrgQueryParams {
@@ -1084,6 +1525,10 @@ export interface IndexValuationRow {
   pe_ratio: number | null;
   pb_ratio: number | null;
   div_yield: number | null;
+  /** Trailing 7-year P/E percentile (0–100) from weekly archive samples, null when unavailable. */
+  pe_percentile: number | null;
+  pe_history_n: number;
+  pe_history_first: string | null;
   sessions: number;
   first_date: string;
   ret_1y: number | null;
@@ -1096,9 +1541,12 @@ export interface IndicesValuationPayload {
   valuationDate: string | null;
   historySince: string | null;
   valuationSessions: number;
+  peHistorySince: string | null;
+  peHistoryRows: number;
   counts: {
     total: number;
     withValuation: number;
+    withPeBand: number;
     ret1y: number;
     ret3y: number;
     ret5y: number;
@@ -1161,6 +1609,12 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
     close_5y: number | null;
     date_5y: string | null;
     valuation_sessions: number;
+    pe_n: number | null;
+    pe_below: number | null;
+    pe_equal: number | null;
+    pe_first: string | null;
+    peh_since: string | null;
+    peh_rows: number | null;
   }>(`
     WITH lvl AS (
       SELECT DISTINCT ON (index_id)
@@ -1179,6 +1633,9 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
       SELECT index_id, COUNT(*)::int AS sessions, MIN(trade_date) AS first_date
       FROM index_daily
       GROUP BY index_id
+    ),
+    peh_all AS (
+      SELECT COUNT(*)::int AS rows, MIN(trade_date) AS since FROM index_valuation_history
     )
     SELECT i.symbol, i.name, i.category,
            l.trade_date::text AS level_date, l.close, l.pct_change,
@@ -1187,7 +1644,9 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
            c1.close AS close_1y, c1.trade_date::text AS date_1y,
            c3.close AS close_3y, c3.trade_date::text AS date_3y,
            c5.close AS close_5y, c5.trade_date::text AS date_5y,
-           vs.valuation_sessions
+           vs.valuation_sessions,
+           peh.n AS pe_n, peh.below AS pe_below, peh.equal AS pe_equal, peh.first_date AS pe_first,
+           peh_all.since::text AS peh_since, peh_all.rows AS peh_rows
     FROM indices i
     JOIN lvl l ON l.index_id = i.index_id
     LEFT JOIN val v ON v.index_id = i.index_id
@@ -1197,6 +1656,20 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
       FROM index_daily
       WHERE pe_ratio IS NOT NULL OR pb_ratio IS NOT NULL OR div_yield IS NOT NULL
     ) vs
+    CROSS JOIN peh_all
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*)::int AS n,
+             COUNT(*) FILTER (WHERE hv.pe_ratio < v.pe_ratio)::int AS below,
+             COUNT(*) FILTER (WHERE hv.pe_ratio = v.pe_ratio)::int AS equal,
+             MIN(hv.trade_date)::text AS first_date
+      FROM index_valuation_history hv
+      WHERE hv.index_id = i.index_id
+        AND hv.pe_ratio IS NOT NULL
+        AND v.pe_ratio IS NOT NULL
+        AND v.valuation_date IS NOT NULL
+        AND hv.trade_date >= (v.valuation_date - INTERVAL '7 years')::date
+        AND hv.trade_date <= v.valuation_date
+    ) peh ON TRUE
     LEFT JOIN LATERAL (
       SELECT d.close, d.trade_date
       FROM index_daily d
@@ -1235,6 +1708,13 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
     const d1 = r.date_1y ? daysBetween(r.level_date, r.date_1y) : null;
     const d3 = r.date_3y ? daysBetween(r.level_date, r.date_3y) : null;
     const d5 = r.date_5y ? daysBetween(r.level_date, r.date_5y) : null;
+    const peN = num(r.pe_n);
+    const peBelow = num(r.pe_below);
+    const peEqual = num(r.pe_equal);
+    const pePercentile =
+      peN > 0 && r.pe_ratio !== null
+        ? Number((((peBelow + 0.5 * peEqual) / peN) * 100).toFixed(1))
+        : null;
     return {
       symbol: r.symbol,
       name: r.name,
@@ -1246,6 +1726,9 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
       pe_ratio: numOrNull(r.pe_ratio),
       pb_ratio: numOrNull(r.pb_ratio),
       div_yield: numOrNull(r.div_yield),
+      pe_percentile: pePercentile,
+      pe_history_n: peN,
+      pe_history_first: r.pe_first,
       sessions: num(r.sessions),
       first_date: r.first_date,
       ret_1y: horizonReturn(close, numOrNull(r.close_1y), d1, 345, 385, false),
@@ -1265,11 +1748,14 @@ async function getIndicesValuationImpl(): Promise<IndicesValuationPayload> {
     valuationDate: valuationDates.length ? valuationDates.reduce((a, b) => (a > b ? a : b)) : null,
     historySince: firstDates.length ? firstDates.reduce((a, b) => (a < b ? a : b)) : null,
     valuationSessions: raw.length > 0 ? num(raw[0].valuation_sessions) : 0,
+    peHistorySince: raw[0]?.peh_since ?? null,
+    peHistoryRows: raw.length > 0 ? num(raw[0].peh_rows) : 0,
     counts: {
       total: rows.length,
       withValuation: rows.filter(
         (r) => r.pe_ratio !== null || r.pb_ratio !== null || r.div_yield !== null,
       ).length,
+      withPeBand: rows.filter((r) => r.pe_history_n >= 104).length,
       ret1y: rows.filter((r) => r.ret_1y !== null).length,
       ret3y: rows.filter((r) => r.ret_3y !== null).length,
       ret5y: rows.filter((r) => r.ret_5y !== null).length,
@@ -1290,3 +1776,303 @@ export const getDashboardSectorMovers = cachedRead("getDashboardSectorMovers", 3
 export const getSectorsOverview = cachedRead("getSectorsOverview", 300, getSectorsOverviewImpl);
 export const getSectorRrg = cachedRead("getSectorRrg", 300, getSectorRrgImpl);
 export const getIndicesValuation = cachedRead("getIndicesValuation", 300, getIndicesValuationImpl);
+
+// ============================================================================
+// Phase 9 — Sector detail & Index detail (index_val_v1.0)
+// ============================================================================
+
+export interface IndexConstituentRow {
+  symbol: string;
+  company_name: string;
+  sector_name: string | null;
+  close: number | null;
+  ret_1d: number | null;
+  ret_1m: number | null;
+  rsi_14: number | null;
+  pct_from_52wh: number | null;
+  at20_cr: number | null;
+  stage: string | null;
+}
+
+export interface IndexValuationPoint {
+  d: string;
+  pe: number | null;
+  pb: number | null;
+  dy: number | null;
+  close: number | null;
+}
+
+export interface IndexDetailPayload {
+  symbol: string;
+  name: string;
+  category: string;
+  isPrimaryBenchmark: boolean;
+  latest: {
+    trade_date: string;
+    close: number;
+    pct_change: number | null;
+    open: number | null;
+    high: number | null;
+    low: number | null;
+    volume: number | null;
+    turnover_cr: number | null;
+  } | null;
+  valuation: {
+    date: string;
+    pe_ratio: number | null;
+    pb_ratio: number | null;
+    div_yield: number | null;
+    pe_percentile: number | null;
+    pe_history_n: number;
+    pe_history_first: string | null;
+  } | null;
+  history: IndexValuationPoint[];
+  stats: {
+    sessions: number;
+    firstDate: string | null;
+    high52: number | null;
+    low52: number | null;
+    pctBelowHigh52: number | null;
+    ret_1y: number | null;
+    ret_3y: number | null;
+    ret_5y: number | null;
+  };
+  constituents: IndexConstituentRow[];
+  linkedSectors: Array<{ code: string; name: string }>;
+}
+
+/** Full detail payload for one tracked index; `slug` accepts nifty-50 or NIFTY_50. */
+async function getIndexDetailImpl(slug: string): Promise<IndexDetailPayload | null> {
+  const ident = slug.trim();
+  if (!ident) return null;
+  const metaRows = await query<{
+    index_id: number;
+    symbol: string;
+    name: string;
+    category: string;
+    is_primary_benchmark: boolean;
+  }>(`
+    SELECT index_id, symbol, name, category, is_primary_benchmark
+    FROM indices
+    WHERE lower(replace(symbol, '_', '-')) = lower($1) OR lower(symbol) = lower($1)
+    LIMIT 1
+  `, [ident]);
+  const meta = metaRows[0];
+  if (!meta) return null;
+
+  const [latestRows, valRows, histRows, constRows, sectorRows] = await Promise.all([
+    query<{
+      trade_date: string;
+      close: number;
+      pct_change: number | null;
+      open: number | null;
+      high: number | null;
+      low: number | null;
+      volume: number | null;
+      turnover_cr: number | null;
+      high52: number | null;
+      low52: number | null;
+      sessions: number;
+      first_date: string | null;
+      close_1y: number | null;
+      date_1y: string | null;
+      close_3y: number | null;
+      date_3y: string | null;
+      close_5y: number | null;
+      date_5y: string | null;
+    }>(`
+      WITH lvl AS (
+        SELECT trade_date, close, pct_change, open, high, low, volume, turnover_cr
+        FROM index_daily WHERE index_id = $1 ORDER BY trade_date DESC LIMIT 1
+      )
+      SELECT l.trade_date::text AS trade_date, l.close, l.pct_change, l.open, l.high, l.low, l.volume, l.turnover_cr,
+             w.high52, w.low52, h.sessions, h.first_date::text AS first_date,
+             c1.close AS close_1y, c1.trade_date::text AS date_1y,
+             c3.close AS close_3y, c3.trade_date::text AS date_3y,
+             c5.close AS close_5y, c5.trade_date::text AS date_5y
+      FROM lvl l
+      CROSS JOIN LATERAL (
+        SELECT MAX(close) AS high52, MIN(close) AS low52
+        FROM index_daily
+        WHERE index_id = $1 AND trade_date > (l.trade_date - INTERVAL '1 year')::date AND trade_date <= l.trade_date
+      ) w
+      CROSS JOIN LATERAL (
+        SELECT COUNT(*)::int AS sessions, MIN(trade_date) AS first_date
+        FROM index_daily WHERE index_id = $1
+      ) h
+      LEFT JOIN LATERAL (
+        SELECT close, trade_date FROM index_daily
+        WHERE index_id = $1 AND trade_date <= (l.trade_date - INTERVAL '1 year')::date
+        ORDER BY trade_date DESC LIMIT 1
+      ) c1 ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT close, trade_date FROM index_daily
+        WHERE index_id = $1 AND trade_date <= (l.trade_date - INTERVAL '3 years')::date
+        ORDER BY trade_date DESC LIMIT 1
+      ) c3 ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT close, trade_date FROM index_daily
+        WHERE index_id = $1 AND trade_date <= (l.trade_date - INTERVAL '5 years')::date
+        ORDER BY trade_date DESC LIMIT 1
+      ) c5 ON TRUE
+    `, [meta.index_id]),
+    query<{
+      valuation_date: string;
+      pe_ratio: number | null;
+      pb_ratio: number | null;
+      div_yield: number | null;
+      pe_n: number;
+      pe_below: number;
+      pe_equal: number;
+      pe_first: string | null;
+    }>(`
+      WITH val AS (
+        SELECT trade_date, pe_ratio, pb_ratio, div_yield
+        FROM index_daily
+        WHERE index_id = $1 AND (pe_ratio IS NOT NULL OR pb_ratio IS NOT NULL OR div_yield IS NOT NULL)
+        ORDER BY trade_date DESC LIMIT 1
+      )
+      SELECT v.trade_date::text AS valuation_date, v.pe_ratio, v.pb_ratio, v.div_yield,
+             peh.n AS pe_n, peh.below AS pe_below, peh.equal AS pe_equal, peh.first_date AS pe_first
+      FROM val v
+      CROSS JOIN LATERAL (
+        SELECT COUNT(*)::int AS n,
+               COUNT(*) FILTER (WHERE hv.pe_ratio < v.pe_ratio)::int AS below,
+               COUNT(*) FILTER (WHERE hv.pe_ratio = v.pe_ratio)::int AS equal,
+               MIN(hv.trade_date)::text AS first_date
+        FROM index_valuation_history hv
+        WHERE hv.index_id = $1 AND hv.pe_ratio IS NOT NULL AND v.pe_ratio IS NOT NULL
+          AND hv.trade_date >= (v.trade_date - INTERVAL '7 years')::date
+          AND hv.trade_date <= v.trade_date
+      ) peh
+    `, [meta.index_id]),
+    query<{
+      d: string;
+      pe: number | null;
+      pb: number | null;
+      dy: number | null;
+      close: number | null;
+    }>(`
+      SELECT trade_date::text AS d, pe_ratio AS pe, pb_ratio AS pb, div_yield AS dy, close
+      FROM index_valuation_history
+      WHERE index_id = $1
+      ORDER BY trade_date ASC
+      LIMIT 600
+    `, [meta.index_id]),
+    query<{
+      symbol: string;
+      company_name: string;
+      sector_name: string | null;
+      close: number | null;
+      ret_1d: number | null;
+      ret_1m: number | null;
+      rsi_14: number | null;
+      pct_from_52wh: number | null;
+      at20_cr: number | null;
+      stage: string | null;
+    }>(`
+      SELECT s.symbol, s.company_name, sec.name AS sector_name,
+             dp.close, si.ret_1d, si.ret_1m, si.rsi_14, si.pct_from_52wh, si.at20_cr, si.stage
+      FROM index_constituents ic
+      JOIN stocks s ON s.stock_id = ic.stock_id AND s.is_active
+      LEFT JOIN sectors sec ON sec.sector_id = s.sector_id
+      LEFT JOIN LATERAL (
+        SELECT close FROM daily_prices WHERE stock_id = s.stock_id ORDER BY trade_date DESC LIMIT 1
+      ) dp ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT ret_1d, ret_1m, rsi_14, pct_from_52wh, at20_cr, stage
+        FROM stock_indicators_daily WHERE stock_id = s.stock_id ORDER BY trade_date DESC LIMIT 1
+      ) si ON TRUE
+      WHERE ic.index_id = $1 AND (ic.effective_to IS NULL OR ic.effective_to >= CURRENT_DATE)
+      ORDER BY COALESCE(si.at20_cr, 0) DESC, s.symbol ASC
+    `, [meta.index_id]),
+    query<{ code: string; name: string }>(`
+      SELECT code, name FROM sectors WHERE linked_index_id = $1 ORDER BY name ASC
+    `, [meta.index_id]),
+  ]);
+
+  const l = latestRows[0] ?? null;
+  const v = valRows[0] ?? null;
+  const peN = v ? num(v.pe_n) : 0;
+  const pePercentile =
+    v && v.pe_ratio !== null && peN > 0
+      ? Number((((num(v.pe_below) + 0.5 * num(v.pe_equal)) / peN) * 100).toFixed(1))
+      : null;
+  const close = l ? num(l.close) : null;
+  const high52 = l ? numOrNull(l.high52) : null;
+  const low52 = l ? numOrNull(l.low52) : null;
+  const d1 = l?.date_1y && l ? daysBetween(l.trade_date, l.date_1y) : null;
+  const d3 = l?.date_3y && l ? daysBetween(l.trade_date, l.date_3y) : null;
+  const d5 = l?.date_5y && l ? daysBetween(l.trade_date, l.date_5y) : null;
+
+  return {
+    symbol: meta.symbol,
+    name: meta.name,
+    category: meta.category,
+    isPrimaryBenchmark: Boolean(meta.is_primary_benchmark),
+    latest: l
+      ? {
+          trade_date: l.trade_date,
+          close: num(l.close),
+          pct_change: numOrNull(l.pct_change),
+          open: numOrNull(l.open),
+          high: numOrNull(l.high),
+          low: numOrNull(l.low),
+          volume: numOrNull(l.volume),
+          turnover_cr: numOrNull(l.turnover_cr),
+        }
+      : null,
+    valuation: v
+      ? {
+          date: v.valuation_date,
+          pe_ratio: numOrNull(v.pe_ratio),
+          pb_ratio: numOrNull(v.pb_ratio),
+          div_yield: numOrNull(v.div_yield),
+          pe_percentile: pePercentile,
+          pe_history_n: peN,
+          pe_history_first: v.pe_first,
+        }
+      : null,
+    history: histRows.map((h) => ({
+      d: h.d,
+      pe: numOrNull(h.pe),
+      pb: numOrNull(h.pb),
+      dy: numOrNull(h.dy),
+      close: numOrNull(h.close),
+    })),
+    stats: {
+      sessions: l ? num(l.sessions) : 0,
+      firstDate: l?.first_date ?? null,
+      high52,
+      low52,
+      pctBelowHigh52:
+        close !== null && high52 !== null && high52 > 0
+          ? Number(((close / high52 - 1) * 100).toFixed(2))
+          : null,
+      ret_1y:
+        close !== null ? horizonReturn(close, l ? numOrNull(l.close_1y) : null, d1, 345, 385, false) : null,
+      ret_3y:
+        close !== null ? horizonReturn(close, l ? numOrNull(l.close_3y) : null, d3, 1050, 1140, true) : null,
+      ret_5y:
+        close !== null ? horizonReturn(close, l ? numOrNull(l.close_5y) : null, d5, 1765, 1885, true) : null,
+    },
+    constituents: constRows.map((c) => ({
+      symbol: c.symbol,
+      company_name: c.company_name,
+      sector_name: c.sector_name,
+      close: numOrNull(c.close),
+      ret_1d: numOrNull(c.ret_1d),
+      ret_1m: numOrNull(c.ret_1m),
+      rsi_14: numOrNull(c.rsi_14),
+      pct_from_52wh: numOrNull(c.pct_from_52wh),
+      at20_cr: numOrNull(c.at20_cr),
+      stage: c.stage,
+    })),
+    linkedSectors: sectorRows,
+  };
+}
+
+// Phase 9 cached read models (shared EOD data; see lib/cache.ts).
+export const getSectorShiftSince = cachedRead("getSectorShiftSince", 300, getSectorShiftSinceImpl);
+export const getSectorDetail = cachedRead("getSectorDetail", 300, getSectorDetailImpl);
+export const getIndexDetail = cachedRead("getIndexDetail", 300, getIndexDetailImpl);

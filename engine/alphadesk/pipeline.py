@@ -54,7 +54,11 @@ from alphadesk.collectors.http_client import PoliteHttpClient, SourceBlockedErro
 from alphadesk.collectors.nse_bhavcopy import fetch_and_merge_daily_bhavcopy
 from alphadesk.collectors.nse_corporate_actions import sync_corporate_actions
 from alphadesk.collectors.nse_fii_dii import fetch_nse_fii_dii, fetch_upstox_cash
-from alphadesk.collectors.nse_indices import sync_daily_indices, sync_index_history
+from alphadesk.collectors.nse_indices import (
+    backfill_index_valuations,
+    sync_daily_indices,
+    sync_index_history,
+)
 from alphadesk.collectors.nse_master import sync_equity_master, sync_index_constituents
 from alphadesk.collectors.nsdl_fpi import (
     fetch_fortnight_data,
@@ -77,6 +81,7 @@ from alphadesk.models import (
     IndexDaily,
     IndexMaster,
     IndexRrgDaily,
+    IndexValuationHistory,
     IngestionRun,
     InstitutionalFlowDaily,
     MarketBreadthDaily,
@@ -838,6 +843,90 @@ def run_sync_index_history(
                 details={"error": str(exc), "window": [start.isoformat(), end.isoformat()]},
             )
         return {"rows_in": 0, "rows_upserted": 0, "indices_ok": [], "indices_failed": {"*": str(exc)}}
+
+
+def run_backfill_index_valuations(
+    engine: Engine,
+    settings: Settings,
+    start: date,
+    end: date,
+) -> dict[str, Any]:
+    """Backfill weekly index valuation samples (P/E, P/B, yield) from the NSE archive.
+
+    Stores rows in ``index_valuation_history`` only (never touches ``index_daily``).
+    """
+    with engine.begin() as conn:
+        src = _get_source_id(conn, "NSE_INDICES_ARCHIVE")
+        run_id = _log_run_start(conn, src, "backfill_index_valuations", end)
+    t0 = time.monotonic()
+    try:
+        with engine.begin() as conn:
+            client = _make_client(settings)
+            res = backfill_index_valuations(conn, client, start, end, source_id=src)
+            total_cnt = int(
+                conn.execute(
+                    select(func.count())
+                    .select_from(IndexValuationHistory)
+                    .where(IndexValuationHistory.source_id == src)
+                ).scalar_one()
+            )
+            latest_dt = conn.execute(
+                select(func.max(IndexValuationHistory.trade_date)).where(
+                    IndexValuationHistory.source_id == src
+                )
+            ).scalar_one_or_none()
+            missing = res["weeks_missing"]
+            ok = bool(res["weeks_ok"])
+            _log_run_end(
+                conn,
+                run_id,
+                t0,
+                "SUCCESS" if ok and not missing else ("PARTIAL" if ok else "FAILED"),
+                rows_in=res["rows_in"],
+                rows_upserted=res["rows_upserted"],
+                error_message=(
+                    f"{len(missing)} week(s) had no archive file (e.g. {', '.join(missing[:5])})"
+                    if missing
+                    else None
+                ),
+            )
+            _update_freshness(
+                conn,
+                "index_valuations",
+                "NSE Index Valuation History (weekly archive)",
+                src,
+                "Historical" if ok else "Update Failed",
+                "Weekly samples, one-time 7Y backfill",
+                latest_data_date=latest_dt,
+                row_count=total_cnt,
+                warning_count=len(missing),
+                details={
+                    "window": [start.isoformat(), end.isoformat()],
+                    "weeks_requested": res["weeks_requested"],
+                    "weeks_ok": res["weeks_ok"],
+                    "weeks_missing": len(missing),
+                    "history_start": res["history_start"],
+                    "history_end": res["history_end"],
+                    "sample_dates": res["sample_dates"],
+                    "note": "Weekly NSE ind_close_all archive samples; used for 7-year P/E percentile bands (index_val_v1.0)",
+                },
+                succeeded=ok,
+            )
+        return res
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("backfill_index_valuations failed")
+        with engine.begin() as conn:
+            _log_run_end(conn, run_id, t0, "FAILED", error_message=str(exc))
+            _update_freshness(
+                conn,
+                "index_valuations",
+                "NSE Index Valuation History (weekly archive)",
+                src,
+                "Update Failed",
+                "Weekly samples, one-time 7Y backfill",
+                details={"error": str(exc), "window": [start.isoformat(), end.isoformat()]},
+            )
+        return {"rows_in": 0, "rows_upserted": 0, "weeks_ok": 0, "error": str(exc)}
 
 
 def ingest_single_trading_day(

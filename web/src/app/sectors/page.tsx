@@ -3,6 +3,7 @@ import { configuredDbStatus } from "@/lib/db";
 import {
   getFreshnessMap,
   getIndicesValuation,
+  getSectorDetail,
   getSectorRrg,
   getSectorsOverview,
 } from "@/lib/queries";
@@ -14,6 +15,7 @@ import { Panel } from "@/components/ui/Panel";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
 import { DbDisconnected, EmptyState } from "@/components/ui/StateViews";
 import { SectorsView, type SectorsTabKey } from "@/components/sectors/SectorsView";
+import { SectorDetail } from "@/components/sectors/SectorDetail";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +41,10 @@ export default async function SectorsPage({
 }) {
   const sp = await searchParams;
   const initialTab = resolveTab(sp.tab);
+  const detailNameRaw = Array.isArray(sp.name) ? sp.name[0] : sp.name;
+  const detailName = (detailNameRaw ?? "").trim();
+  const benchmarkRaw = Array.isArray(sp.benchmark) ? sp.benchmark[0] : sp.benchmark;
+  const detailBenchmark = (benchmarkRaw ?? "").trim() || null;
   const db = configuredDbStatus();
   if (!db.connected) {
     return (
@@ -46,9 +52,83 @@ export default async function SectorsPage({
         <PageHeader
           eyebrow="Sector Intelligence · sector_v1.0"
           title="Where is the market's strength rotating?"
-          description="Price- and index-based sector intelligence: equal-weight stock-sector strength, 15-session rank shifts, an open Relative Rotation Graph approximation and the NSE index valuation table."
+          description="Price- and index-based sector intelligence: equal-weight stock-sector strength, 7/15/30-session rank shifts, an open Relative Rotation Graph approximation and the NSE index valuation table."
         />
         <DbDisconnected db={db} />
+      </>
+    );
+  }
+
+  if (detailName) {
+    const [detail, freshness] = await Promise.all([getSectorDetail(detailName, detailBenchmark), getFreshnessMap()]);
+    const sectorFresh = freshness.sector_metrics ?? null;
+    const indexFresh = freshness.index_daily ?? null;
+    const coverage = (sectorFresh?.details_json ?? null) as SectorCoverage | null;
+    if (!detail) {
+      return (
+        <>
+          <PageHeader
+            eyebrow="Sector Intelligence · sector_v1.0"
+            title="Sector not found"
+            description="No NSE industry sector matches that name or code in the stored sector table."
+          />
+          <Panel>
+            <EmptyState
+              title={`No sector named “${detailName}”`}
+              message={
+                <>
+                  <Link href="/sectors" className="font-medium text-brand hover:text-brand-strong">
+                    Back to all sectors
+                  </Link>{" "}
+                  — or check the exact NSE industry label on the Overview tab.
+                </>
+              }
+            />
+          </Panel>
+        </>
+      );
+    }
+    return (
+      <>
+        <PageHeader
+          eyebrow={`Sector detail · ${detail.sector.code} · sector_v1.0`}
+          title={detail.sector.name}
+          description={
+            detail.snapshot ? (
+              <>
+                Sector strength board snapshot for{" "}
+                <span className="font-medium text-ink">{fmtDateIN(detail.tradeDate)}</span> against{" "}
+                {detail.benchmarkName ?? "the selected benchmark"}. Rank #{detail.snapshot.rank_pos ?? "—"} of{" "}
+                {detail.sectorCount || "—"} sectors by RS-Ratio, built from{" "}
+                {detail.snapshot.members ?? "—"} mapped members. Quarterly fundamentals, top results, linked index
+                valuation and mapped members are shown where stored; coverage limits are labelled on each panel.
+              </>
+            ) : (
+              "Sector detail built from stored sector metrics, quarterly results and index valuations."
+            )
+          }
+          right={
+            <>
+              <div className="flex items-center gap-2">
+                <FreshnessBadge status={sectorFresh?.status} />
+                <span className="text-[11px] text-subtle">
+                  {sectorFresh?.last_success_at
+                    ? `Computed ${fmtIstStamp(sectorFresh.last_success_at)}`
+                    : "Sector engine not computed yet"}
+                </span>
+              </div>
+              <span className="text-[10.5px] text-subtle">
+                Sector metrics: daily rows since {detail.firstDate ? fmtDateIN(detail.firstDate) : "—"}
+              </span>
+            </>
+          }
+        />
+        <SectorDetail
+          data={detail}
+          coverage={coverage}
+          sectorStatus={sectorFresh?.status ?? null}
+          indexStatus={indexFresh?.status ?? null}
+        />
       </>
     );
   }

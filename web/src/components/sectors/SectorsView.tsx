@@ -152,7 +152,7 @@ export function SectorsView({
     {
       key: "shift",
       label: "Sectoral Shift",
-      hint: "15-session rank rotation",
+      hint: "7 / 15 / 30-session rank rotation, strong themes and My view comparison",
       icon: ArrowLeftRight,
       count: sectorCount > 0 ? String(sectorCount) : undefined,
     },
@@ -165,7 +165,7 @@ export function SectorsView({
     {
       key: "indices",
       label: "Indices",
-      hint: "NSE index levels, valuation and long-horizon returns",
+      hint: "NSE index levels, valuation, 7-year P/E bands and long-horizon returns",
       icon: Table2,
       count: indexCount > 0 ? String(indexCount) : undefined,
     },

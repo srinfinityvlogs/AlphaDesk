@@ -287,3 +287,69 @@ export function clamp(value: number, lo: number, hi: number): number {
 export function benchmarkLabel(symbol: string): string {
   return RRG_BENCHMARK_OPTIONS.find((b) => b.symbol === symbol)?.label ?? symbol;
 }
+
+/** Minimum weekly NSE archive samples needed before a 7Y P/E percentile is shown (2 years). */
+export const PE_HISTORY_MIN_SAMPLES = 104;
+
+export type PeBandTone = "pos" | "info" | "neutral" | "warn" | "neg";
+
+export interface PeBand {
+  key: "CHEAP" | "BELOW_USUAL" | "USUAL" | "ABOVE_USUAL" | "EXPENSIVE" | "INSUFFICIENT";
+  label: string;
+  tone: PeBandTone;
+  hint: string;
+}
+
+/**
+ * Reading for the trailing 7-year P/E percentile (index_val_v1.0).
+ * Percentile = share of weekly archive P/E samples below the latest P/E (mid-rank for ties).
+ */
+export function peBand(percentile: number | null | undefined, samples: number): PeBand {
+  if (percentile === null || percentile === undefined || !Number.isFinite(percentile) || samples < PE_HISTORY_MIN_SAMPLES) {
+    return {
+      key: "INSUFFICIENT",
+      label: "Insufficient history",
+      tone: "neutral",
+      hint: `Needs at least ${PE_HISTORY_MIN_SAMPLES} weekly valuation samples (about 2 years); ${samples} stored.`,
+    };
+  }
+  if (percentile <= 20) {
+    return { key: "CHEAP", label: "Cheap", tone: "pos", hint: "P/E is in the cheapest 20% of its last 7 years of weekly samples." };
+  }
+  if (percentile <= 40) {
+    return { key: "BELOW_USUAL", label: "Below usual", tone: "info", hint: "P/E is between the 20th and 40th percentile of its last 7 years." };
+  }
+  if (percentile <= 60) {
+    return { key: "USUAL", label: "Usual", tone: "neutral", hint: "P/E is near the middle (40th–60th percentile) of its last 7 years." };
+  }
+  if (percentile <= 80) {
+    return { key: "ABOVE_USUAL", label: "Above usual", tone: "warn", hint: "P/E is between the 60th and 80th percentile of its last 7 years." };
+  }
+  return { key: "EXPENSIVE", label: "Expensive", tone: "neg", hint: "P/E is in the most expensive 20% of its last 7 years of weekly samples." };
+}
+
+/** Whole-number ordinal for percentile labels: 1 -> "1st", 2 -> "2nd", 13 -> "13th". */
+export function ordinal(n: number): string {
+  const v = Math.round(n);
+  const mod100 = Math.abs(v) % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${v}th`;
+  switch (Math.abs(v) % 10) {
+    case 1:
+      return `${v}st`;
+    case 2:
+      return `${v}nd`;
+    case 3:
+      return `${v}rd`;
+    default:
+      return `${v}th`;
+  }
+}
+
+/** URL slug for an index detail page: NIFTY_50 -> nifty-50 */
+export function indexSlug(symbol: string): string {
+  return symbol.toLowerCase().replace(/_/g, "-");
+}
+
+export function sectorDetailHref(name: string): string {
+  return `/sectors?name=${encodeURIComponent(name)}`;
+}

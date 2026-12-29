@@ -37,6 +37,7 @@ REVALIDATE_COMMANDS = {
     "recompute",
     "recompute-sectors",
     "backfill-indices",
+    "backfill-index-valuations",
     "import-amfi",
     "import-results",
     "import-results-yahoo",
@@ -82,6 +83,15 @@ def _main() -> None:
     p_bidx = sub.add_parser("backfill-indices", help="Backfill official Nifty Indices OHLC history (default 6Y, 33 core indices)")
     p_bidx.add_argument("--years", type=int, default=6)
     p_bidx.add_argument("--end", type=str, default=None, help="YYYY-MM-DD (default: today IST)")
+
+    p_bval = sub.add_parser(
+        "backfill-index-valuations",
+        help="Backfill weekly NSE index P/E, P/B & dividend-yield samples from ind_close_all archive (default 7Y)",
+    )
+    p_bval.add_argument("--years", type=int, default=7)
+    p_bval.add_argument("--start", type=str, default=None, help="YYYY-MM-DD (default: end minus --years)")
+    p_bval.add_argument("--end", type=str, default=None, help="YYYY-MM-DD (default: today IST)")
+    p_bval.add_argument("--no-init", action="store_true", help="Skip schema ensure")
 
     p_amfi = sub.add_parser("import-amfi", help="Import official AMFI half-yearly market-cap .xlsx/.csv")
     p_amfi.add_argument("file", type=Path)
@@ -259,6 +269,7 @@ def _main() -> None:
             recompute_sector_intelligence,
             run_amfi_import,
             run_backfill,
+            run_backfill_index_valuations,
             run_manual_fpi_import,
             run_manual_results_import,
             run_seed_master,
@@ -353,6 +364,27 @@ def _main() -> None:
         )
         if failed:
             print(f"Failed indices: {res.get('indices_failed')}")
+
+    elif args.cmd == "backfill-index-valuations":
+        if not args.no_init:
+            init_schema(engine)
+        with engine.begin() as conn:
+            seed_reference_tables(conn)
+        end_dt = date.fromisoformat(args.end) if args.end else now_ist().date()
+        start_dt = (
+            date.fromisoformat(args.start)
+            if args.start
+            else end_dt - timedelta(days=int(round(args.years * 365.25)))
+        )
+        res = run_backfill_index_valuations(engine, settings, start_dt, end_dt)
+        missing = res.get("weeks_missing") or []
+        print(
+            f"Index valuation history [{start_dt} -> {end_dt}]: weeks_ok={res.get('weeks_ok')} "
+            f"weeks_missing={len(missing)} rows_upserted={res.get('rows_upserted')} "
+            f"history={res.get('history_start')}..{res.get('history_end')}"
+        )
+        if missing:
+            print(f"Missing weeks: {', '.join(missing[:12])}{' …' if len(missing) > 12 else ''}")
 
     elif args.cmd == "import-amfi":
         res = run_amfi_import(engine, args.file, date.fromisoformat(args.as_of))

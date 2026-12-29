@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Minus, TrendingDown, TrendingUp } from "lucide-react";
 import type { SectorBenchmarkSnapshot, SectorOverviewRow } from "@/lib/queries";
@@ -8,6 +9,7 @@ import {
   QUADRANT_ORDER,
   clamp,
   quadrantTone,
+  sectorDetailHref,
   type Quadrant,
   type SectorCoverage,
 } from "@/lib/sectors";
@@ -132,7 +134,15 @@ function SectorCard({
             <span className="shrink-0 rounded-md bg-surface px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-muted">
               #{rank ?? "—"}
             </span>
-            <h3 className="truncate text-[13.5px] font-semibold tracking-tight text-ink">{row.name}</h3>
+            <h3 className="min-w-0 truncate text-[13.5px] font-semibold tracking-tight">
+              <Link
+                href={sectorDetailHref(row.name)}
+                title={`Open ${row.name} sector detail`}
+                className="focus-ring underline-offset-2 hover:text-brand hover:underline"
+              >
+                {row.name}
+              </Link>
+            </h3>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-subtle">
             <span>
@@ -487,10 +497,11 @@ export function SectorOverview({
               )}
             </li>
             <li>
-              <span className="font-medium text-ink">Not shown here:</span> sector revenue or
-              profit growth, valuation percentiles for stock sectors, and flow data — those need
-              financial results and FII/DII datasets not loaded yet. No placeholder figures are
-              displayed.
+              <span className="font-medium text-ink">More on each sector:</span> select a sector
+              name to open its detail view (rank history, linked index valuation where one exists,
+              quarterly revenue/profit fundamentals where results coverage exists and the member
+              list). Sector revenue &amp; profit tables are also on the Revenue &amp; Profit tab;
+              FII/DII flows live on the separate Flows page. No placeholder figures are displayed.
             </li>
           </ul>
         </Callout>

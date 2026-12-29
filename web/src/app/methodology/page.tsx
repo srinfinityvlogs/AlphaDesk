@@ -480,13 +480,29 @@ export default function MethodologyPage() {
                   </td>
                 </tr>
                 <tr>
-                  <td className={cnTd("font-medium")}>Sector rank &amp; 15D shift</td>
+                  <td className={cnTd("font-medium")}>Sector rank &amp; 7 / 15 / 30-session shift</td>
                   <td className={TD}>
                     <Formula>rank_pos</Formula> ranks the 22 stock sectors within the same session,
                     benchmark and timeframe by RS-Ratio (1 = strongest, ties share the best rank).{" "}
-                    <Formula>rank_change_15d = rank 15 daily sessions earlier − current rank</Formula>{" "}
-                    (positive = climbed the table). Weekly rows carry no rank shift; warm-up rows are
-                    blank.
+                    <Formula>rank_change_Nd = rank N daily sessions earlier − current rank</Formula>{" "}
+                    for N = 7, 15 and 30 (positive = climbed the table). The Sectoral Shift tab shows
+                    all three windows, a &ldquo;Strong themes upcoming&rdquo; list (sectors outside
+                    the current top 5 with a 30-session rank gain of at least 2 places, ordered by
+                    gain) and &ldquo;My view&rdquo;, which compares the latest rank with the nearest
+                    stored session on or before any chosen date between the first stored session and
+                    the snapshot. Windows stay blank during warm-up (fewer than N prior daily
+                    sessions) and are never estimated. Weekly rows carry no rank shift.
+                  </td>
+                </tr>
+                <tr>
+                  <td className={cnTd("font-medium")}>Sector detail page</td>
+                  <td className={TD}>
+                    <code className="rounded bg-surface-muted px-1">/sectors?name=…</code> (also
+                    accepts the sector code) shows one sector&apos;s snapshot, 7/15/30-session rank
+                    trail, linked official Nifty sectoral index where stored, quarterly fundamentals
+                    from <Formula>sector_fundamentals_quarterly</Formula>, top latest-quarter results
+                    and up to 60 mapped members by 20-day average turnover. Each panel labels its
+                    coverage; missing results or an unlinked index stay visible as such.
                   </td>
                 </tr>
                 <tr>
@@ -509,8 +525,30 @@ export default function MethodologyPage() {
                     nearest 1 year earlier (accepted within 345–385 days);{" "}
                     <Formula>3Y CAGR / 5Y CAGR</Formula> are annualised price returns versus closes
                     within ±45 / ±60 days of the horizon. Returns are blank when history is
-                    insufficient and exclude dividends. No 7-year P/E bands are shown while only a few
-                    valuation sessions exist.
+                    insufficient and exclude dividends.
+                  </td>
+                </tr>
+                <tr>
+                  <td className={cnTd("font-medium")}>
+                    7-year P/E band &amp; index detail{" "}
+                    <span className="font-normal text-subtle">(index_val_v1.0)</span>
+                  </td>
+                  <td className={TD}>
+                    Weekly P/E samples come from the public NSE{" "}
+                    <Formula>ind_close_all_DDMMYYYY.csv</Formula> archive (one sample per ISO week,
+                    holiday weeks use the last available session) and are stored in{" "}
+                    <Formula>index_valuation_history</Formula> for the trailing 7 years without
+                    touching <Formula>index_daily</Formula>.{" "}
+                    <Formula>P/E percentile</Formula> = share of the index&apos;s own weekly P/E
+                    samples in the trailing 7 years ending at its latest valuation date that sit below
+                    the latest P/E (ties count half). Bands: Cheap ≤ 20, Below usual 20–40, Usual
+                    40–60, Above usual 60–80, Expensive &gt; 80. A band is shown only with at least
+                    104 weekly samples (about 2 years); otherwise it reads “—”. The percentile is a
+                    relative-richness reading against the index&apos;s own history, not a forecast.
+                    Each index has a detail page at{" "}
+                    <code className="rounded bg-surface-muted px-1">/indices/&lt;slug&gt;</code>{" "}
+                    with its P/E history chart, band thresholds, returns, 52-week closing range and
+                    stored constituents where available (broad indices only).
                   </td>
                 </tr>
               </tbody>
@@ -530,9 +568,12 @@ export default function MethodologyPage() {
               <p>
                 <span className="font-medium text-ink">NSE daily all-indices snapshot</span>{" "}
                 (<Formula>ind_close_all</Formula>) supplies close, points change, % change, P/E, P/B
-                and dividend yield — but the file only exists for the latest one or two sessions.
-                Those rows are stored for every index it lists and are never overwritten by history
-                backfills.
+                and dividend yield. The latest session is stored for every index it lists and is
+                never overwritten by history backfills. Dated archive files (
+                <Formula>ind_close_all_DDMMYYYY.csv</Formula>) are additionally sampled once per week
+                back to 2020 into a separate{" "}
+                <Formula>index_valuation_history</Formula> table solely to build the 7-year P/E band;
+                these weekly samples never modify <Formula>index_daily</Formula>.
               </p>
               <p>
                 <span className="font-medium text-ink">Nifty Indices historical API</span> supplies
@@ -1360,9 +1401,13 @@ export default function MethodologyPage() {
                 the Sectors page. Sectors with fewer than 5 members are marked thin.
               </li>
               <li>
-                <span className="font-medium text-ink">Index valuations are snapshot-only</span>{" "}
-                because the free Nifty Indices historical API does not carry P/E, P/B or yield.
-                With only a few valuation sessions stored, no 7-year P/E bands are displayed.
+                <span className="font-medium text-ink">Index valuation history is weekly, not daily.</span>{" "}
+                The free Nifty Indices historical API does not carry P/E, P/B or yield, so those
+                ratios come from the latest NSE <Formula>ind_close_all</Formula> snapshot, while the
+                7-year P/E band is built from once-weekly NSE archive files back to Jan 2020 (about
+                365 samples per index). Bands need at least 104 weekly samples; indices with shorter
+                archive coverage show “—”. P/B and dividend-yield history are not stored and no P/B
+                band is shown.
               </li>
               <li>
                 <span className="font-medium text-ink">RRG is an open approximation.</span> The
