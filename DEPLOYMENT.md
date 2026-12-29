@@ -1,6 +1,6 @@
 # AlphaDesk — Deployment & Scheduling Guide
 
-Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + local backups), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers.
+Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + local backups), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers; **Phase 8** adds **saved screener presets** (web + Postgres only) and the **optional local-Mac intraday breadth job** (`alphadesk intraday-breadth`, §3C).
 
 | Piece | Where it runs | Free tier | Role |
 |---|---|---|---|
@@ -215,6 +215,9 @@ which are not in the shipped `launchd` template):
 
 # --- optional Phase 6 weekly refresh (Saturday 11:00 IST; can take a while) ---
 0 11 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backfill-history >> ../data/history_cron.log 2>&1 && .venv/bin/alphadesk run-studies >> ../data/studies_cron.log 2>&1
+
+# --- optional Phase 8 intraday breadth (every 5 min, Mon-Fri 09:15-15:30 IST; NOT installed by default — see §3C) ---
+# */5 9-15 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1
 ```
 
 What each line does and why the order matters:
@@ -226,6 +229,7 @@ What each line does and why the order matters:
 | 19:50 | Mon–Fri | `alphadesk alert-health` | `ops_v1.0` health checks → Telegram digest **only when issues are new/changed** (see §3B). Logs to `data/health_cron.log`; state in `dataset_freshness.ops_health`. |
 | 10:00 | Sat | `alphadesk backup` | Writes `data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`, prunes to the last 7, logs `backup` run + `ops_backups` freshness (see §3B). |
 | 11:00 | Sat (optional) | `backfill-history` && `run-studies` | Local-only Phase 6 refresh; can take a while when fetching new sessions for 2,659 symbols. Remove this line too when local runs are no longer needed. |
+| Every 5 min 09:15–15:30 | Mon–Fri (optional, **not installed**) | `alphadesk intraday-breadth` | Phase 8 `intraday_v1.0` aggregate sample per 5-min slot; guards skip holidays/outside session with no writes. Needs `UPSTOX_ANALYTICS_TOKEN` in root `.env`. See §3C. Remove with the other lines when local runs are no longer needed. |
 
 Notes:
 
@@ -251,7 +255,7 @@ Notes:
 > rm -f ~/Library/LaunchAgents/com.alphadesk.eod.plist
 > ```
 >
-> Nothing else in AlphaDesk depends on the Mac once these are removed: GitHub Actions keeps running the three report editions, the Vercel site keeps serving whatever is already in Neon, and only the NSE EOD/flows refresh, NSE-dependent studies and health alerts stop. (GitHub Actions is scheduled in `.github/workflows/reports.yml` and is *not* run from the Mac.)
+> Nothing else in AlphaDesk depends on the Mac once these are removed: GitHub Actions keeps running the three report editions, the Vercel site keeps serving whatever is already in Neon, and only the NSE EOD/flows refresh, NSE-dependent studies, health alerts and any optional intraday breadth samples stop. (GitHub Actions is scheduled in `.github/workflows/reports.yml` and is *not* run from the Mac.) **If you added the optional Phase 8 intraday line (§3C), remove it here too.**
 
 ---
 
@@ -348,11 +352,34 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 ```
 
 - **Format:** a single gzip JSON Lines file (`alphadesk-jsonl-v1`) — header with table/column order; one `{"t":"<table>","r":[...]}` line per row in foreign-key-safe order; footer with per-table row counts, total rows, SHA-256 and byte size. It is a **logical snapshot**, independent of the local PostgreSQL client version (local `pg_dump` v17 cannot dump Neon Postgres 18.7; this replaced it).
-- **What it covers:** every table in `public` (26 at time of writing, including `watchlists` and `journal_entries`), read in one consistent pass. **Not included:** the `neon_auth` schema, roles/grants, sequences (restore resets Postgres serial sequences), and anything outside the public schema.
+- **What it covers:** every table in `public` (26 when the first live backup ran on 28 Dec 2026; 28 after Phase 8 added `screener_presets` and `intraday_breadth_snapshots`), read in one consistent pass. **Not included:** the `neon_auth` schema, roles/grants, sequences (restore resets Postgres serial sequences), and anything outside the public schema.
 - **Retention:** keeps the newest `backup_keep` (7) archives in `data/backups/` and deletes older `alphadesk-backup-*.jsonl.gz` files it manages (only in the chosen `--out` directory).
 - **State:** logs a `backup` row in `ingestion_runs` and updates `ops_backups` freshness (`Current` on success; `Update Failed` on failure) with file name, size, total rows, table count, per-table row counts, SHA-256 and the restore command.
 - **Restore:** validates the header, opens one transaction, and inserts rows with `ON CONFLICT DO NOTHING` (additive) or, with `--replace`, deletes rows from the archive's tables in child-first order first — then resets sequences. `--yes` is required to actually write (it refuses to run without it); without `--replace` it merges into existing data. **Restore has been exercised on SQLite in the test suite only — never run it against live Neon.** To restore a real loss, prefer creating a fresh Neon branch/database, restoring there, and repointing `DATABASE_URL`.
 - **Local-only and unencrypted:** archives stay on the Mac under `data/backups/` (git-ignored), no off-site sync (`remote_sync: off` in `ops_backups`). Copy them to your own encrypted storage if the Mac's disk alone is not enough; treat the file as sensitive — it contains the full database (prices, reports, your journal notes). A backup with a lost or stale state is a warning, not an error: run `alphadesk backup` manually.
+
+---
+
+## 3C. Phase 8 intraday breadth on the Mac (optional — not scheduled by default)
+
+`alphadesk intraday-breadth` captures one **aggregate** NSE mainboard intraday breadth sample per 5-minute slot (09:15–15:30 IST) from Upstox Market Quote v3 (read-only; needs `UPSTOX_ANALYTICS_TOKEN` in root `.env`, already configured). It stores one row in `intraday_breadth_snapshots` per slot — never per-stock ticks (~18,750 rows/yr ≈ a few MB on the 1 GB Neon tier). The `/breadth` page shows an honest “No intraday samples stored yet” setup panel until the first sample exists; no `intraday_breadth` freshness row is created until the job runs.
+
+```bash
+cd "/Users/travelandfood/Desktop/Alpha Project/engine"
+.venv/bin/alphadesk intraday-breadth --dry-run   # real quotes, prints what would be stored; bypasses time guards; writes nothing
+.venv/bin/alphadesk intraday-breadth             # one sample for the current slot (clean skip outside 09:15–15:30 on trading days)
+.venv/bin/alphadesk intraday-breadth --force     # after 15:35 IST: store final quotes into the 15:30 slot of today's session
+.venv/bin/alphadesk intraday-breadth --loop --interval 5   # optional foreground loop (cron recommended)
+```
+
+- **Universe:** active NSE mainboard non-ETF/REIT stocks with an ISIN in series `EQ` + `BE` + `BZ` (`NSE_MAIN`, 2,659 live). Quotes are fetched in 6 batches of 500 `NSE_EQ|ISIN` keys and matched strictly by `instrument_token`.
+- **Guards:** non-trading day / before 09:15 / at or after 15:35 without `--force` → clean skip, **no DB writes, no run row, no freshness change**. Missing token → freshness `Unavailable` with note and no run row; fetch error / zero coverage → `FAILED` + `Update Failed`; coverage < 80% → `PARTIAL` sample rejected + `Update Failed`; fewer than 100 ranged stocks → `SKIPPED_WARMUP` with no writes; success → idempotent upsert, `SUCCESS` run under source `777 ALPHADESK_INTRADAY_ENGINE`, freshness `Current`.
+- **Optional cron line (not installed):**
+  ```cron
+  */5 9-15 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1
+  ```
+  Add it with `crontab -e` only if you want samples during market hours (macOS timezone must be `Asia/Kolkata`). **Remove it with the other cron entries when local runs are no longer needed** — see the reminder in §3.
+- **Limits:** 5-minute REST snapshot (not a WebSocket/tick stream; payload can lag); missed slots are absent and never interpolated; no fallback data source; `UPSTOX_MARKET_QUOTES` is class B personal-use only (do not redistribute). Near high/low = top/bottom 20% of each stock's day range (`high > low > 0`). `ops/health.py` is unchanged — once a freshness row exists, its normal status check flags `Unavailable`/`Update Failed`.
 
 ---
 
@@ -363,7 +390,7 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 | `DATABASE_URL` | Engine + web + Actions | Yes | Neon Postgres connection string |
 | `APP_NAME` | Engine | No | Default `AlphaDesk` |
 | `APP_TIMEZONE` | Engine | No | `Asia/Kolkata` |
-| `UPSTOX_ANALYTICS_TOKEN` | Optional flows | No | Enables the `NSE_CASH` segment in `sync-flows`; **already configured in local `.env`** (live: 60 rows, 30 sessions). Not in `web/.env.local` |
+| `UPSTOX_ANALYTICS_TOKEN` | Optional flows + optional intraday breadth | No | Enables the `NSE_CASH` segment in `sync-flows` and (Phase 8) read-only Market Quote v3 access for `alphadesk intraday-breadth`; **already configured in local `.env`** (live flows: 60 rows, 30 sessions). Not in `web/.env.local`; no order placement |
 | `TELEGRAM_BOT_TOKEN` | Optional reports + health alerts | No | Needs both Telegram values to send. Configured in root `.env` (and Actions) |
 | `TELEGRAM_CHAT_ID` | Optional reports + health alerts | No | See §6 |
 | `APP_BASE_URL` | Optional reports + health alerts | No | Public web URL for links inside Telegram messages |
@@ -455,6 +482,8 @@ curl -s "https://<your-app>/api/reports?type=FINAL" | head -c 400
 curl -s https://<your-app>/api/reports/<report_id> | head -c 400
 curl -s https://<your-app>/api/watchlist | head -c 400
 curl -s https://<your-app>/api/journal | head -c 400
+curl -s https://<your-app>/api/screener-presets | head -c 400
+curl -s https://<your-app>/api/breadth | head -c 400
 ```
 
 - [ ] `/` shows the “Latest editions” panel with 4 cards and links to readers.
@@ -463,11 +492,13 @@ curl -s https://<your-app>/api/journal | head -c 400
 - [ ] `/data-health` shows the reports dataset, the “Report editions & missing inputs” panel and the **Operations · ops_v1.0** panel (digest status, Telegram configured, backup file/age/size/SHA-256, restore command, watchlist/journal counts).
 - [ ] `/methodology` shows the `report_v1.0` badge and rules table.
 - [ ] `/market-data` loads all four tabs (Data Points, Multibaggers, Comebacks, Themes) from the persisted snapshots and shows the `research_studies` freshness badge + survivorship callout.
-- [ ] `/data-sources` lists **23** sources (including `YAHOO_FINANCE_HISTORY`, `ALPHADESK_RESEARCH_ENGINE`, `ALPHADESK_OPS`); `/data-health` shows the archive & studies panel (6,948,878 archive rows, DuckDB 2.0.1, 18 stored snapshots, 6 themes) and a **17-row** freshness matrix (`ops_health`, `ops_backups` included).
+- [ ] `/data-sources` lists **25** sources (including `YAHOO_FINANCE_HISTORY`, `ALPHADESK_RESEARCH_ENGINE`, `ALPHADESK_OPS`, `UPSTOX_MARKET_QUOTES`, `ALPHADESK_INTRADAY_ENGINE`); `/data-health` shows the archive & studies panel (6,948,878 archive rows, DuckDB 2.0.1, 18 stored snapshots, 6 themes) and a **17-row** freshness matrix (`ops_health`, `ops_backups` included).
 - [ ] Custom theme round-trip: save a custom basket on `/market-data?tab=themes` → shows Pending Update → run `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` on the Mac → snapshot computed → delete it → gone.
 - [ ] **Watchlist:** `/watchlist` empty state → add a symbol + note → appears with latest stored EOD close and indicator → duplicate add is a no-op notice → inline note saved → star on `/stocks?symbol=…` toggles to “In watchlist” and persists after reload → “Log a trade” opens `/journal?symbol=…&new=1`.
 - [ ] **Journal (optional):** `/journal` → create an open LONG → P&L marked at latest stored EOD close (labelled unrealized) → close it with exit date/price → realized P&L, return %, R-multiple and planned R:R appear → filters `All` / `Open` / `Closed` and symbol search → edit → delete.
 - [ ] **Phase 7 ops live check:** `cd engine && .venv/bin/alphadesk alert-health --dry-run` prints `OK` with no sends; `test-telegram` arrives in your chat; `ls -lh ../data/backups/` shows the latest `.jsonl.gz`; `/data-health` Operations panel agrees.
+- [ ] **Phase 8 presets:** `/screeners?view=custom` → save a filter set under a name → appears in the saved list and on the Presets tab strip → Apply reopens the custom screen with the filters → inline rename persists after reload → delete asks for confirmation and removes it. `/data-health` shows the Saved screener presets tile.
+- [ ] **Phase 8 intraday breadth:** `/breadth` shows the intraday section — the honest “No intraday samples stored yet” panel until the optional job runs, then chart + 5 stat tiles + recent samples table + freshness badge. `alphadesk intraday-breadth --dry-run` prints totals/batches and writes nothing; a real run during market hours stores one row and marks `intraday_breadth` Current. `/data-health` shows the Intraday breadth samples tile.
 - [ ] **Access gate (if `APP_ACCESS_PIN` set):** logged-out browser is redirected to `/login`; wrong PIN shows “Incorrect PIN.”; correct PIN lands on the page you asked for; API without cookie returns `401`; footer shows **Lock app** and it returns you to `/login`. With `APP_ACCESS_PIN` unset, `/login` says the gate is off and everything is open.
 - [ ] `/flows` cash tab offers the segment selector (`CASH_PROVISIONAL` 1 session vs `NSE_CASH` 30 sessions) and never blends them.
 - [ ] Actions run from §2.3 completes and a new row appears in `/reports`.

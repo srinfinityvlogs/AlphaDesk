@@ -694,3 +694,60 @@ class JournalEntry(Base):
         Index("ix_journal_entries_symbol", "symbol"),
         Index("ix_journal_entries_entry_date", "entry_date"),
     )
+
+
+# --- Group 11: Phase 7 optional items built 2026-12-28 (saved presets + intraday breadth) ---
+
+
+class ScreenerPreset(Base):
+    """Named custom-screener filter set (single owner, no auth). ``filters_json`` mirrors the
+    web builder's 10 optional AND filters; ``name`` is unique case-insensitively in the app layer.
+    """
+
+    __tablename__ = "screener_presets"
+
+    preset_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    filters_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_screener_presets_updated_at", "updated_at"),)
+
+
+class IntradayBreadthSnapshot(Base):
+    """One aggregate NSE mainboard intraday breadth sample (intraday_v1.0).
+
+    Built from broker full market quotes (Upstox) polled every 5 minutes from 09:15 to 15:30 IST.
+    Only aggregate counters are stored — never per-stock ticks — so the whole dataset stays a few
+    MB per year on the 1 GB Neon free tier. ``snapshot_at`` is the IST 5-minute slot (UTC in DB).
+    """
+
+    __tablename__ = "intraday_breadth_snapshots"
+
+    snapshot_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    snapshot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    quote_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    universe: Mapped[str] = mapped_column(String(24), default="NSE_MAIN", nullable=False)
+    total_stocks: Mapped[int] = mapped_column(Integer, nullable=False)
+    covered_stocks: Mapped[int] = mapped_column(Integer, nullable=False)
+    ranged_stocks: Mapped[int] = mapped_column(Integer, nullable=False)
+    no_range_stocks: Mapped[int] = mapped_column(Integer, nullable=False)
+    advances: Mapped[int] = mapped_column(Integer, nullable=False)
+    declines: Mapped[int] = mapped_column(Integer, nullable=False)
+    unchanged: Mapped[int] = mapped_column(Integer, nullable=False)
+    near_high: Mapped[int] = mapped_column(Integer, nullable=False)
+    near_low: Mapped[int] = mapped_column(Integer, nullable=False)
+    mid_range: Mapped[int] = mapped_column(Integer, nullable=False)
+    pct_near_high: Mapped[float | None] = mapped_column(Float)
+    pct_near_low: Mapped[float | None] = mapped_column(Float)
+    pct_advancing: Mapped[float | None] = mapped_column(Float)
+    avg_range_pos: Mapped[float | None] = mapped_column(Float)
+    avg_change_pct: Mapped[float | None] = mapped_column(Float)
+    formula_version: Mapped[str] = mapped_column(String(24), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("trade_date", "snapshot_at", "universe", name="uq_intraday_breadth_slot"),
+        Index("ix_intraday_breadth_date_time", "trade_date", "snapshot_at"),
+    )

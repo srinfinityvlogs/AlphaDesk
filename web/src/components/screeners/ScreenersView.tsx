@@ -31,7 +31,9 @@ import { cn, fmtDateIN, fmtNum, fmtPct } from "@/lib/format";
 import { Badge } from "@/components/ui/Badge";
 import { Panel, PanelHeader } from "@/components/ui/Panel";
 import { Callout } from "@/components/ui/StateViews";
+import type { ScreenerPresetRow } from "@/lib/screener-presets";
 import { CapBadge, ScreenerResults, SetupBadges, StageBadge } from "./ScreenerResults";
+import { SavedPresets } from "./SavedPresets";
 
 export type ScreenersViewMode = "presets" | "custom" | "swing";
 
@@ -92,7 +94,15 @@ function presetHref(ids: string[], showAll: boolean): string {
   return s ? `/screeners?${s}` : "/screeners";
 }
 
-function PresetsPanel({ payload }: { payload: ScreenersPayload }) {
+function PresetsPanel({
+  payload,
+  savedPresets,
+  savedPresetsAvailable,
+}: {
+  payload: ScreenersPayload;
+  savedPresets: ScreenerPresetRow[];
+  savedPresetsAvailable: boolean;
+}) {
   const selected = payload.selectedPresets;
   const selectedSet = new Set(selected);
   const activePresets = SCREENER_PRESETS.filter((p) => selectedSet.has(p.id));
@@ -105,6 +115,12 @@ function PresetsPanel({ payload }: { payload: ScreenersPayload }) {
 
   return (
     <div>
+      <SavedPresets
+        variant="strip"
+        initialPresets={savedPresets}
+        available={savedPresetsAvailable}
+        sectors={payload.sectors}
+      />
       <div className="mb-3 grid grid-cols-1 gap-3 lg:grid-cols-5">
         {PRESET_GROUP_ORDER.map((group) => {
           const items = SCREENER_PRESETS.filter((p) => p.group === group);
@@ -375,7 +391,15 @@ function CustomForm({ payload }: { payload: ScreenersPayload }) {
   );
 }
 
-function CustomPanel({ payload }: { payload: ScreenersPayload }) {
+function CustomPanel({
+  payload,
+  savedPresets,
+  savedPresetsAvailable,
+}: {
+  payload: ScreenersPayload;
+  savedPresets: ScreenerPresetRow[];
+  savedPresetsAvailable: boolean;
+}) {
   const customQuery = new URLSearchParams({ view: "custom" });
   // Rebuild the filter query from the payload filters (already normalized/safe)
   if (payload.filters.rsMin !== null) customQuery.set("rsMin", String(payload.filters.rsMin));
@@ -404,6 +428,13 @@ function CustomPanel({ payload }: { payload: ScreenersPayload }) {
           ))}
         </div>
       ) : null}
+      <SavedPresets
+        variant="full"
+        initialPresets={savedPresets}
+        available={savedPresetsAvailable}
+        sectors={payload.sectors}
+        currentFilters={payload.filters}
+      />
       <ScreenerResults
         rows={payload.rows}
         totalMatches={payload.totalMatches}
@@ -656,16 +687,32 @@ export function ScreenersView({
   view,
   screeners,
   swing,
+  savedPresets = [],
+  savedPresetsAvailable = true,
 }: {
   view: ScreenersViewMode;
   screeners: ScreenersPayload | null;
   swing: SwingPayload | null;
+  savedPresets?: ScreenerPresetRow[];
+  savedPresetsAvailable?: boolean;
 }) {
   return (
     <div>
       <ViewTabs view={view} />
-      {view === "presets" && screeners && <PresetsPanel payload={screeners} />}
-      {view === "custom" && screeners && <CustomPanel payload={screeners} />}
+      {view === "presets" && screeners && (
+        <PresetsPanel
+          payload={screeners}
+          savedPresets={savedPresets}
+          savedPresetsAvailable={savedPresetsAvailable}
+        />
+      )}
+      {view === "custom" && screeners && (
+        <CustomPanel
+          payload={screeners}
+          savedPresets={savedPresets}
+          savedPresetsAvailable={savedPresetsAvailable}
+        />
+      )}
       {view === "swing" && swing && <SwingPanel payload={swing} />}
       {view !== "swing" && screeners && (
         <Callout tone="info" className="mt-5" title="What this screen is — and is not">

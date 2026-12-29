@@ -37,7 +37,7 @@ export function SiteHeader() {
           <span className="flex flex-col leading-none">
             <span className="font-serif text-[25px] tracking-tight text-ink">AlphaDesk</span>
             <span className="mt-1 hidden text-[9px] font-semibold uppercase tracking-[0.2em] text-subtle sm:block">
-              Indian equity · EOD
+              Indian equity · research
             </span>
           </span>
         </Link>

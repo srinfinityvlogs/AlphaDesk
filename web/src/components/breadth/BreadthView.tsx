@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Check, Minus, X } from "lucide-react";
-import type { BreadthRow } from "@/lib/queries";
+import type { BreadthRow, FreshnessRow, IntradayBreadthPayload } from "@/lib/queries";
 import {
   STAGE_COLORS,
   STAGE_DEFINITIONS,
@@ -17,6 +17,7 @@ import { BreadthGauge } from "@/components/charts/BreadthGauge";
 import { BreadthHeatmap } from "@/components/charts/BreadthHeatmap";
 import { BreadthLineChart } from "@/components/charts/BreadthLineChart";
 import { NetHighsChart } from "@/components/charts/NetHighsChart";
+import { IntradayBreadthSection } from "@/components/breadth/IntradayBreadthSection";
 
 type RangeKey = "1M" | "3M" | "6M" | "1Y";
 
@@ -127,10 +128,16 @@ export function BreadthView({
   rows,
   breadthStatus,
   lastSuccessAt,
+  intraday,
+  intradayFreshness,
+  todayIst,
 }: {
   rows: BreadthRow[];
   breadthStatus: string | null;
   lastSuccessAt: string | null;
+  intraday: IntradayBreadthPayload;
+  intradayFreshness: FreshnessRow | null;
+  todayIst: string;
 }) {
   const [range, setRange] = useState<RangeKey>("6M");
   const [showTable, setShowTable] = useState(false);
@@ -321,6 +328,13 @@ export function BreadthView({
           </div>
         </Panel>
       </div>
+
+      {/* Optional broker-API intraday breadth (intraday_v1.0) */}
+      <IntradayBreadthSection
+        intraday={intraday}
+        fresh={intradayFreshness}
+        todayIst={todayIst}
+      />
 
       {/* Participation trend */}
       <Panel>

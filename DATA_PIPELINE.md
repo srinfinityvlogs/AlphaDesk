@@ -48,6 +48,7 @@ Required Actions secret: `DATABASE_URL`. Optional secrets: `TELEGRAM_BOT_TOKEN`,
 | Fortnightly (1st–15th & 16th–end, with lag) | NSDL release | `sync-flows` / `backfill-fpi-sectors` | Local Mac / manual | NSDL FPI sector pages, 23-sector taxonomy from 30 Apr 2022; manual CSV/XLSX/saved-HTML fallback `import-fpi-sectors`. |
 | Sat `10:00` | Weekly | `alphadesk backup` | Local Mac | Portable gzip JSONL archive written to `data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`, retention `backup_keep = 7`; logs a `backup` run and updates `ops_backups`. Local-only, no off-site sync. Cron line in `DEPLOYMENT.md` §3. |
 | Sat `11:00` | Weekly (optional, not shipped) | `backfill-history` && `run-studies` | Local Mac | Optional Phase 6 archive/study refresh — add the cron line from `DEPLOYMENT.md` §3 if you want newer sessions in the 20Y archive; remove it with the other local lines when no longer needed (§3A). |
+| Every 5 min `09:15–15:30` | NSE trading days (optional, **not installed**) | `alphadesk intraday-breadth` | Local Mac | Phase 8 `intraday_v1.0`: Upstox Market Quote v3 aggregate sample per 5-min slot, guards in §5C; cron line in `DEPLOYMENT.md` §3C. Remove with the other local lines when no longer needed. |
 | On demand (local Mac) | Manual | `alphadesk backfill-history` → `alphadesk run-studies` | Local Mac | Builds/refreshes the 130.9 MB 20Y Parquet archive (33 indices + 2,659 active stocks), then writes `research_studies` snapshots (Multibaggers, Comebacks, latest 10 Data Point sessions, Themes) and updates `research_studies` freshness. No GitHub Actions workflow. |
 | On demand (after theme edits) | Manual / next run | `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` | Local Mac | Computes custom themes saved from `/market-data?tab=themes` (they show **Pending Update** in the meantime); removes snapshots for deleted themes. |
 | Jan & Jul | Half-yearly | AMFI Large/Mid/Small Excel import + index constituent refresh | Manual upload + script | AMFI release. |
@@ -135,7 +136,34 @@ ops_health freshness row (status Current / Delayed / Update Failed from severity
 - **Dedupe & retry:** the fingerprint is stored in `ops_health.details_json` (`last_alert_fingerprint`); identical issues are not re-sent, `--force` re-sends, a failed Telegram delivery records `last_alert_error` and leaves the fingerprint retryable. `--no-telegram` saves state without sending; `--dry-run` writes nothing.
 - **Backup (`backup_database`):** streams every `public` table in FK-safe order as gzip JSON Lines (`_header` with table/column order, `{"t": table, "r": [...]}` lines, `_footer` with row counts, total rows, SHA-256, bytes). Prunes to the last `backup_keep` 7 archives in the output directory, logs a `backup` run and upserts `ops_backups` (`Current` on success, `Update Failed` on exception with the previous good archive metadata preserved). Local-only, unencrypted, no remote sync.
 - **Restore (`restore_backup`):** validates header, streams into one transaction, `ON CONFLICT DO NOTHING` additive by default or deletes archive tables child-first with `--replace`, then resets Postgres serial sequences. Tested on SQLite in `tests/test_phase7_ops.py`; **never run against live Neon**.
-- **Not built (deferred, no dead controls):** broker-API Intraday Breadth (requires a live broker session/WebSocket + intraday storage) and saved `screener_presets`.
+- **Phase 8 additions (built):** optional **intraday breadth** (`intraday_v1.0`, `alphadesk intraday-breadth`) and saved custom-screener presets (`screener_presets`; see `## 5C`).
+
+---
+
+## 5C. Optional Intraday Breadth Pipeline (`intraday_v1.0`, Phase 8 — local Mac, opt-in)
+
+```
+Upstox Market Quote v3 (Bearer UPSTOX_ANALYTICS_TOKEN, batches of 500 NSE_EQ|ISIN keys, 6 batches for 2,659 stocks)
+        │  every 5 min during 09:15–15:30 IST, Mon–Fri trading days (optional local cron; NOT installed by default)
+        ▼
+alphadesk intraday-breadth  ──► market_calendar + IST clock guards ──► clean skip before 09:15 / at/after 15:35 (no DB writes)
+        │
+        ├─ missing token → dataset_freshness.intraday_breadth = Unavailable (note), no ingestion-run row
+        ├─ fetch error / zero coverage → run FAILED + freshness Update Failed
+        ├─ coverage < 80% → run PARTIAL, sample rejected, Update Failed
+        ├─ ranged stocks < 100 → SKIPPED_WARMUP, no DB writes
+        └─ success → one aggregate row upserted into intraday_breadth_snapshots (UNIQUE trade_date, snapshot_at, universe)
+                     run SUCCESS under source 777 ALPHADESK_INTRADAY_ENGINE; freshness Current (/breadth, /data-health)
+```
+
+- **Universe (`NSE_MAIN`):** active NSE mainboard non-ETF/REIT stocks with an ISIN, series `EQ` + `BE` + `BZ` — **2,659 stocks** live. Each quote is matched strictly by `instrument_token` (`NSE_EQ|<ISIN>`), never by response array/key order.
+- **Definitions (`intraday_v1.0`):** covered = `last_price > 0` and `prev_close > 0`; advances/declines/unchanged compare LTP with **`prev_close_price`**; ranged = `high > low > 0`; `range_pos = clamp((LTP − low) ÷ (high − low), 0, 1)`; near high `≥ 0.80`, near low `≤ 0.20`, else mid. Flat/no-range stocks count in advances/declines but are excluded from range measures. `pct_near_high` / `pct_near_low` divide by ranged stocks, `pct_advancing` / `avg_change_pct` by covered, `avg_range_pos` by ranged; zero denominators are `null`.
+- **Slot & guards:** slot = IST 5-minute floor from `09:15` to `15:30` (runs with IST time `< 15:35` map to the current slot; a `--force` run after the close stores final quotes into the `15:30` slot of the same trading day). Non-trading day, before `09:15`, or at/after `15:35` without `--force` → clean skip (`SKIPPED_OUTSIDE_SESSION`/holiday) with **no DB writes, no run row, no freshness change**. `--dry-run` bypasses time guards, writes nothing and prints what would be stored. `--loop --interval N` is an optional foreground loop; local cron is recommended.
+- **CLI:** `alphadesk intraday-breadth [--dry-run] [--force] [--loop] [--interval N]`; exit 1 only on `FAILED`. Recommended optional cron line (not installed): `*/5 9-15 * * 1-5 cd /path/to/AlphaDesk/engine && .venv/bin/alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1` — see `DEPLOYMENT.md` §3C. **Remove it with the other local cron lines when local runs are no longer needed.**
+- **Storage:** aggregate only — one row per slot, never per-stock ticks (~75 slots/day × ~250 sessions/yr ≈ 18,750 rows/yr ≈ a few MB/yr on the 1 GB Neon tier). Idempotent upsert on `(trade_date, snapshot_at, universe)`.
+- **Freshness & health:** key `intraday_breadth` (“Intraday Breadth (intraday_v1.0)”, cadence “Trading days every 5 min, 09:15–15:30 IST (optional local cron)”) is created only when the job actually runs; no row exists until then. `ops/health.py` is unchanged — once a row exists, its existing freshness-status check flags `Unavailable` / `Update Failed` and `Data Health` notes it.
+- **Web:** `/breadth` renders `IntradayBreadthSection` (chart of `% near day high`, `% near day low`, `% advancing`; 5 stat tiles; recent samples table; honest no-table / no-samples / issue states) from `getIntradayBreadth()`; `/api/breadth` includes an `intraday` payload; `/data-health` adds **Saved screener presets** and **Intraday breadth samples** tiles.
+- **Saved screener presets (Phase 8):** `screener_presets` + `/api/screener-presets` (`GET`/`POST`) and `/api/screener-presets/[id]` (`PATCH`/`DELETE`) + `SavedPresets.tsx` UI on `/screeners`. Stores only the 10-filter set (max 50, name ≤ 80, unique case-insensitively, ≥ 1 active filter, sector must exist); apply reopens the custom screen via URL params and recomputes from the latest stored EOD data.
 
 ---
 
@@ -143,7 +171,7 @@ ops_health freshness row (status Current / Delayed / Update Failed from severity
 
 Minimal view shipped in **Phase 1**; expanded alerts/quality rules shipped in **Phase 7**. Displays:
 - **Summary Strip:** Total datasets · `Current/Latest` · `Pending/Delayed` · `Update Failed` · Last catch-up run.
-- **Dataset Matrix Table:** Dataset | Source | Class (A–E) | Expected Cadence | Latest Data Date | Last Success (IST) | Status Badge | Rows / Warnings. (**17 keys** after Phase 7, including `reports`, `research_studies`, `ops_health`, `ops_backups`; `ops_*` rows carry explanatory notes.)
+- **Dataset Matrix Table:** Dataset | Source | Class (A–E) | Expected Cadence | Latest Data Date | Last Success (IST) | Status Badge | Rows / Warnings. (**17 keys** after Phase 8 — unchanged from Phase 7, since the optional `intraday_breadth` row only appears once the intraday job runs — including `reports`, `research_studies`, `ops_health`, `ops_backups`; `ops_*` rows carry explanatory notes.)
 - **Recent Job Log (50 runs):** Status, duration, rows in/upserted/rejected, error trace expandable (messages clamped at 4,000 chars).
 - **Data Quality Warnings Panel:** Unverified `>35%` price jumps (potential unrecorded split/bonus), symbol/ISIN collisions, missing trading days in calendar, DB storage % of Neon 1 GB ceiling, FII/DII cash & NSDL FPI coverage, the **Report editions & missing inputs** panel, the **Market Data archive & studies** panel (Parquet archive rows/bytes, DuckDB 2.0.1, snapshot counts, theme count, `research_studies` freshness), and the **Operations · ops_v1.0** panel: health digest status/severity + checked time + issue list (from the last `alert-health` run), Telegram configured state, latest backup archive card (file, created, age in days, size, rows, tables, SHA-256, retention, remote sync off, restore command), personal workspace counts (`watchlists`, `journal_entries` with links to `/watchlist` and `/journal`), and a “What triggers a Telegram alert” callout. The panel reads stored freshness state only — it never runs checks live on page render.
 - **Payload stats** include `watchlists` and `journal_entries` row counts.

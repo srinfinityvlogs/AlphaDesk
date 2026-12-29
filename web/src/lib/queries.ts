@@ -376,6 +376,105 @@ export async function getBreadthHistory(limit = 260): Promise<BreadthRow[]> {
   return rows;
 }
 
+/* ---------------------------------------------------------------------------------------
+ * Broker-API Intraday Breadth (intraday_v1.0) — one aggregate row per 5-minute slot.
+ * Optional dataset: reads gracefully return `available: false` if the additive table is missing.
+ * ------------------------------------------------------------------------------------- */
+
+export interface IntradayBreadthRow {
+  snapshot_id: number;
+  trade_date: string;
+  /** IST wall-clock slot `HH:MM` (09:15 … 15:30). */
+  time_ist: string;
+  /** IST wall-clock slot `YYYY-MM-DD HH:MM`. */
+  snapshot_at_ist: string;
+  /** IST time of the newest broker quote inside the sample, if reported. */
+  quote_time_ist: string | null;
+  universe: string;
+  total_stocks: number;
+  covered_stocks: number;
+  ranged_stocks: number;
+  no_range_stocks: number;
+  advances: number;
+  declines: number;
+  unchanged: number;
+  near_high: number;
+  near_low: number;
+  mid_range: number;
+  pct_near_high: number | null;
+  pct_near_low: number | null;
+  pct_advancing: number | null;
+  avg_range_pos: number | null;
+  avg_change_pct: number | null;
+  formula_version: string;
+}
+
+export interface IntradayBreadthPayload {
+  /** false when `intraday_breadth_snapshots` has not been created yet (additive migration pending). */
+  available: boolean;
+  /** Latest session that has at least one stored sample. */
+  tradeDate: string | null;
+  /** Samples of that session in chronological order (09:15 → 15:30 IST). */
+  rows: IntradayBreadthRow[];
+  latest: IntradayBreadthRow | null;
+}
+
+const INTRADAY_SELECT = `
+  SELECT snapshot_id::int AS snapshot_id,
+         trade_date::text AS trade_date,
+         to_char(snapshot_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') AS snapshot_at_ist,
+         to_char(snapshot_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI') AS time_ist,
+         to_char(quote_ts AT TIME ZONE 'Asia/Kolkata', 'HH24:MI:SS') AS quote_time_ist,
+         universe, total_stocks, covered_stocks, ranged_stocks, no_range_stocks,
+         advances, declines, unchanged, near_high, near_low, mid_range,
+         pct_near_high::float8 AS pct_near_high,
+         pct_near_low::float8 AS pct_near_low,
+         pct_advancing::float8 AS pct_advancing,
+         avg_range_pos::float8 AS avg_range_pos,
+         avg_change_pct::float8 AS avg_change_pct,
+         formula_version
+  FROM intraday_breadth_snapshots
+`;
+
+function isUndefinedTable(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: string }).code === "42P01";
+}
+
+export async function getIntradayBreadth(tradeDate?: string | null): Promise<IntradayBreadthPayload> {
+  const empty: IntradayBreadthPayload = { available: true, tradeDate: null, rows: [], latest: null };
+  try {
+    let day: string | null = null;
+    if (tradeDate && /^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) {
+      day = tradeDate;
+    } else {
+      const latestRows = await query<{ trade_date: string | null }>(
+        `SELECT MAX(trade_date)::text AS trade_date
+           FROM intraday_breadth_snapshots
+          WHERE universe = 'NSE_MAIN'`,
+      );
+      day = latestRows[0]?.trade_date ?? null;
+    }
+    if (!day) return empty;
+    const rows = await query<IntradayBreadthRow>(
+      `${INTRADAY_SELECT}
+        WHERE universe = 'NSE_MAIN' AND trade_date = $1::date
+        ORDER BY snapshot_at ASC, snapshot_id ASC`,
+      [day],
+    );
+    return {
+      available: true,
+      tradeDate: day,
+      rows,
+      latest: rows.length > 0 ? rows[rows.length - 1] : null,
+    };
+  } catch (err) {
+    if (isUndefinedTable(err)) {
+      return { available: false, tradeDate: null, rows: [], latest: null };
+    }
+    throw err;
+  }
+}
+
 export async function getDashboardSectorMovers(): Promise<
   Array<{ name: string; close: number; pct_change: number | null; pe_ratio: number | null; trade_date: string }>
 > {
@@ -404,7 +503,8 @@ export async function getDataHealthPayload() {
     return { db, freshness: [], runs: [], anomalies: [], stats: null, exceptions: [] };
   }
 
-  const [freshness, runs, anomalies, exceptions, statsRows, sizeRows] = await Promise.all([
+  const [freshness, runs, anomalies, exceptions, statsRows, sizeRows, presetCount, intradayCount] =
+    await Promise.all([
     getFreshnessMap().then((m) => Object.values(m)),
     query<{
       run_id: number;
@@ -511,6 +611,14 @@ export async function getDataHealthPayload() {
         (SELECT COUNT(*) FROM journal_entries)::text AS journal_entries
     `),
     query<{ db_bytes: string }>(`SELECT pg_database_size(current_database())::text AS db_bytes`).catch(() => []),
+    // Phase 8 optional tables: count separately so the stats block still works before the
+    // additive migration has been applied (`null` renders as "—", never as a fabricated 0).
+    query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM screener_presets`)
+      .then((rows) => Number(rows[0]?.n ?? 0))
+      .catch(() => null),
+    query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM intraday_breadth_snapshots`)
+      .then((rows) => Number(rows[0]?.n ?? 0))
+      .catch(() => null),
   ]);
 
   const dbBytes = sizeRows[0]?.db_bytes ? Number(sizeRows[0].db_bytes) : null;
@@ -531,6 +639,8 @@ export async function getDataHealthPayload() {
         fpi_sector_backtest: Number(statsRows[0].fpi_sector_backtest),
         watchlists: Number(statsRows[0].watchlists),
         journal_entries: Number(statsRows[0].journal_entries),
+        screener_presets: presetCount,
+        intraday_breadth_snapshots: intradayCount,
         db_size_mb: dbBytes !== null ? Number((dbBytes / (1024 * 1024)).toFixed(1)) : null,
         neon_free_limit_mb: 1024,
       }

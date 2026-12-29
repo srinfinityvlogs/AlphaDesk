@@ -2,6 +2,8 @@ import { checkDb } from "@/lib/db";
 import { getFreshnessMap } from "@/lib/queries";
 import { parseCustomFilters, parsePresetIds } from "@/lib/stocks";
 import { runScreeners, runSwingScan, type SwingTimeframe } from "@/lib/stocks-server";
+import { listSavedPresets } from "@/lib/screener-presets-server";
+import type { ScreenerPresetRow } from "@/lib/screener-presets";
 import { fmtDateIN, fmtIstStamp } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
@@ -28,7 +30,7 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
     <PageHeader
       eyebrow="Stock Intelligence · ind_v1.1"
       title="Find the setups that fit your rules."
-      description="21 transparent preset screeners, a 10-filter custom builder and the daily / weekly swing setup scanner — all calculated from stored NSE end-of-day prices. Every rule is printed under the screen, and an empty result stays empty."
+      description="21 transparent preset screeners, a 10-filter custom builder with your own saved presets, and the daily / weekly swing setup scanner — all calculated from stored NSE end-of-day prices. Every rule is printed under the screen, and an empty result stays empty."
       right={
         <>
           <FreshnessBadge status={null} />
@@ -56,6 +58,14 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
   try {
     let screeners = null;
     let swing = null;
+    let savedPresets: ScreenerPresetRow[] = [];
+    let savedPresetsAvailable = true;
+
+    if (view !== "swing") {
+      const saved = await listSavedPresets();
+      savedPresets = saved.presets;
+      savedPresetsAvailable = saved.available;
+    }
 
     if (view === "swing") {
       const timeframe: SwingTimeframe = one(sp.timeframe) === "weekly" ? "weekly" : "daily";
@@ -96,8 +106,8 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
           description={
             <>
               Transparent screens over the liquid NSE mainboard universe — 21 presets, a 10-filter
-              custom builder and daily / weekly swing setups, calculated from the stored end-of-day
-              session of{" "}
+              custom builder that can save your own presets, and daily / weekly swing setups,
+              calculated from the stored end-of-day session of{" "}
               <span className="font-medium text-ink">
                 {tradeDate ? fmtDateIN(tradeDate) : "the latest session"}
               </span>
@@ -135,7 +145,13 @@ export default async function ScreenersPage({ searchParams }: { searchParams: Pr
             />
           </Panel>
         ) : (
-          <ScreenersView view={view} screeners={screeners} swing={swing} />
+          <ScreenersView
+            view={view}
+            screeners={screeners}
+            swing={swing}
+            savedPresets={savedPresets}
+            savedPresetsAvailable={savedPresetsAvailable}
+          />
         )}
       </>
     );

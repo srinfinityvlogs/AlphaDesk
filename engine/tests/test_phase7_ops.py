@@ -228,7 +228,8 @@ def test_phase7_tables_models_and_ops_source(tmp_path: Path) -> None:
         seed_reference_tables(conn)
         codes = {r[0] for r in conn.execute(select(DataSource.code)).all()}
     assert "ALPHADESK_OPS" in codes
-    assert len(codes) == 23
+    assert {"UPSTOX_MARKET_QUOTES", "ALPHADESK_INTRADAY_ENGINE"} <= codes
+    assert len(codes) == 25
 
     ts = NOW
     with Session(engine) as session:
@@ -278,8 +279,9 @@ def test_evaluate_health_clean_state_is_ok(base_env) -> None:
     assert report["metrics"]["backup_age_days"] == pytest.approx(1.0, abs=0.2)
 
 
-def test_evaluate_health_flags_failures_freshness_and_anomalies(base_env) -> None:
+def test_evaluate_health_flags_failures_freshness_and_anomalies(base_env, monkeypatch) -> None:
     engine, settings, _ = base_env
+    monkeypatch.delenv("APP_BASE_URL", raising=False)  # local .env may define it
     _add_healthy_state(engine)
     _add_failed_run(engine)
     _upsert_freshness(engine, "reports", "Pending Update", latest=date(2026, 12, 27))

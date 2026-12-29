@@ -203,6 +203,8 @@ export default async function DataHealthPage() {
   const opsBackupStatus = opsBackupRow?.status ?? "Unavailable";
   const watchlistCount = stats?.watchlists ?? null;
   const journalCount = stats?.journal_entries ?? null;
+  const presetsCount = stats?.screener_presets ?? null;
+  const intradayCount = stats?.intraday_breadth_snapshots ?? null;
   const opsMetrics = asRecord<Record<string, unknown>>(opsDetails?.metrics);
   const backupAgeDays =
     typeof opsMetrics?.backup_age_days === "number" ? opsMetrics.backup_age_days : null;
@@ -1055,10 +1057,11 @@ export default async function DataHealthPage() {
               <h3 className="text-[13px] font-semibold text-ink">Personal workspace</h3>
             </div>
             <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
-              Single-owner tables in the same database — no accounts, no sharing, no broker connection. Both are
-              included in every <code className="rounded bg-surface-muted px-1 text-[10.5px]">alphadesk backup</code>.
+              Single-owner tables in the same database — no accounts, no sharing, no broker login or order
+              placement. All are included in every{" "}
+              <code className="rounded bg-surface-muted px-1 text-[10.5px]">alphadesk backup</code>.
             </p>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <StatTile
                 label="Watchlist symbols"
                 value={watchlistCount !== null ? fmtNum(watchlistCount, 0) : "—"}
@@ -1089,6 +1092,38 @@ export default async function DataHealthPage() {
                       Open Journal
                     </Link>{" "}
                     — optional manual trade log.
+                  </>
+                }
+              />
+              <StatTile
+                label="Saved screener presets"
+                value={presetsCount !== null ? fmtNum(presetsCount, 0) : "—"}
+                tone={presetsCount ? "brand" : "neutral"}
+                sub={
+                  <>
+                    <Link
+                      href="/screeners?view=custom"
+                      className="font-medium text-brand underline decoration-brand/30 underline-offset-2 hover:text-brand-strong"
+                    >
+                      Open Screeners
+                    </Link>{" "}
+                    — saved custom-filter presets (filters only, recomputed on apply).
+                  </>
+                }
+              />
+              <StatTile
+                label="Intraday breadth samples"
+                value={intradayCount !== null ? fmtNum(intradayCount, 0) : "—"}
+                tone={intradayCount ? "brand" : "neutral"}
+                sub={
+                  <>
+                    <Link
+                      href="/breadth"
+                      className="font-medium text-brand underline decoration-brand/30 underline-offset-2 hover:text-brand-strong"
+                    >
+                      Open Market Breadth
+                    </Link>{" "}
+                    — optional 5-minute aggregate rows (no per-stock ticks).
                   </>
                 }
               />

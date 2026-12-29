@@ -950,4 +950,5 @@ def test_report_sources_seeded() -> None:
         codes = {r[0] for r in conn.execute(select(__import__("alphadesk.models", fromlist=["DataSource"]).DataSource.code)).all()}
     assert {"YAHOO_FINANCE_GLOBAL", "NEWS_RSS_FEEDS", "ALPHADESK_REPORT_ENGINE"} <= codes
     assert {"YAHOO_FINANCE_HISTORY", "ALPHADESK_RESEARCH_ENGINE", "ALPHADESK_OPS"} <= codes
-    assert len(codes) == 23
+    assert {"UPSTOX_MARKET_QUOTES", "ALPHADESK_INTRADAY_ENGINE"} <= codes
+    assert len(codes) == 25

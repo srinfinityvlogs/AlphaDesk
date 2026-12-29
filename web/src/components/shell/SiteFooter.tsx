@@ -41,10 +41,11 @@ export function SiteFooter() {
           <p className="mt-3 max-w-md text-xs leading-relaxed text-muted">
             A calm, honest read on the Indian equity market: official NSE end-of-day data,
             transparent breadth calculations, a 10-check regime, a stock-intelligence layer
-            (screeners, swing setups, charts, earnings), deterministic morning and post-market
-            reports, 20-year market-data studies from a local Parquet archive, and a personal
-            workspace with a watchlist and optional trading journal — with every metric labelled
-            Sourced or Calculated and every dataset carrying its freshness.
+            (screeners with saved presets, swing setups, charts, earnings), deterministic morning
+            and post-market reports, 20-year market-data studies from a local Parquet archive, an
+            optional broker-quote intraday breadth layer, and a personal workspace with a watchlist
+            and optional trading journal — with every metric labelled Sourced or Calculated and
+            every dataset carrying its freshness.
           </p>
           <div className="mt-4 flex flex-wrap gap-1.5 text-[10px] font-medium text-subtle">
             <span className="rounded-md border border-line bg-surface px-2 py-1">breadth_v1.0</span>
@@ -55,7 +56,8 @@ export function SiteFooter() {
             <span className="rounded-md border border-line bg-surface px-2 py-1">report_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">study_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">ops_v1.0</span>
-            <span className="rounded-md border border-line bg-surface px-2 py-1">EOD only</span>
+            <span className="rounded-md border border-line bg-surface px-2 py-1">intraday_v1.0</span>
+            <span className="rounded-md border border-line bg-surface px-2 py-1">EOD + optional intraday</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">India · IST</span>
           </div>
         </div>
@@ -99,8 +101,9 @@ export function SiteFooter() {
           <p>
             <span className="font-medium text-muted">Personal use only.</span> AlphaDesk is built
             for one person&apos;s research and is not investment advice, a recommendation, or a
-            solicitation. Data is pulled from official NSE and Nifty Indices public pages on a
-            best-effort basis and must not be redistributed or used commercially.
+            solicitation. Data is pulled from official NSE and Nifty Indices public pages, plus an
+            optional Upstox market-quote feed for intraday breadth, on a best-effort basis and must
+            not be redistributed or used commercially.
           </p>
           <p>
             Sourced metrics are shown as published by the exchange; Calculated metrics follow the
@@ -116,7 +119,7 @@ export function SiteFooter() {
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-subtle">
-              Personal workspace · watchlist + journal
+              Personal workspace · watchlist + journal + saved presets
             </span>
             {gateEnabled && <LockButton />}
           </div>

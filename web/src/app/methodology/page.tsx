@@ -35,7 +35,8 @@ export default function MethodologyPage() {
             <Badge tone="brand">flow_v1.0</Badge>
             <Badge tone="brand">report_v1.0</Badge>
             <Badge tone="brand">study_v1.0</Badge>
-            <Badge tone="neutral">EOD only</Badge>
+            <Badge tone="brand">intraday_v1.0</Badge>
+            <Badge tone="neutral">EOD + optional intraday</Badge>
           </div>
         }
       />
@@ -335,6 +336,87 @@ export default function MethodologyPage() {
           </div>
         </Panel>
 
+        {/* Optional broker-API intraday breadth */}
+        <Panel>
+          <PanelHeader
+            eyebrow="intraday_v1.0"
+            title="Intraday breadth — broker quotes every 5 minutes"
+            subtitle="An optional, separate dataset (intraday_breadth) that never feeds the EOD breadth, indicators or reports. It is populated only when the local intraday-breadth job runs during market hours with an Upstox Analytics Token configured."
+            right={<Badge tone="neutral">Optional · aggregate only</Badge>}
+          />
+          <div className="overflow-x-auto px-5 py-2">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-line">
+                  <th className={TH}>Metric</th>
+                  <th className={TH}>Rule</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line/70">
+                <tr>
+                  <td className={cnTd("font-medium")}>Source &amp; universe</td>
+                  <td className={TD}>
+                    Upstox Market Quote v3 (<Formula>UPSTOX_MARKET_QUOTES</Formula>, class B, personal
+                    use) polled in batches of 500 instrument keys (<Formula>NSE_EQ|ISIN</Formula>) for
+                    active NSE mainboard stocks in series EQ, BE and BZ that carry an ISIN — ETFs and
+                    REITs/InvITs are excluded (<Formula>NSE_MAIN</Formula>, 2,659 stocks on 29 Dec
+                    2026). Quotes are matched strictly by instrument token, never by array position.
+                  </td>
+                </tr>
+                <tr>
+                  <td className={cnTd("font-medium")}>Sampling window &amp; guards</td>
+                  <td className={TD}>
+                    Every 5 minutes on NSE trading days, 09:15–15:30 IST; the slot is the floor
+                    5-minute boundary and runs up to 15:34:59 map to the 15:30 slot. Non-trading days,
+                    runs before 09:15 and runs without <Formula>--force</Formula> at/after 15:35 are
+                    skipped without writing anything. <Formula>--force</Formula> after the close
+                    stores the closing quotes in the 15:30 slot of the same trading day (holidays
+                    still skipped). <Formula>--dry-run</Formula> reports what would be stored and
+                    writes nothing.
+                  </td>
+                </tr>
+                <tr>
+                  <td className={cnTd("font-medium")}>Coverage &amp; warm-up</td>
+                  <td className={TD}>
+                    Covered = last price &gt; 0 and previous close &gt; 0. A sample is stored only
+                    when coverage is at least 80% of the universe and at least 100 stocks have a
+                    non-zero day range; fewer ranged stocks is a warm-up skip, low coverage is a
+                    rejected sample, and a fetch failure records Update Failed. Flat/no-range stocks
+                    still count in advances and declines but are excluded from range measures.
+                  </td>
+                </tr>
+                <tr>
+                  <td className={cnTd("font-medium")}>Definitions</td>
+                  <td className={TD}>
+                    Advances / declines / unchanged compare the last price with the previous close
+                    (<Formula>prev_close_price</Formula>, not the day OHLC close).{" "}
+                    <Formula>
+                      range_pos = clamp((LTP − day_low) ÷ (day_high − day_low), 0, 1)
+                    </Formula>
+                    . Near high ≥ 0.80, near low ≤ 0.20, otherwise mid-range over ranged stocks.{" "}
+                    <Formula>% near high</Formula> and <Formula>% near low</Formula> divide by ranged
+                    stocks; <Formula>% advancing</Formula> divides by covered stocks;{" "}
+                    <Formula>avg range position</Formula> and <Formula>avg change %</Formula> are
+                    means over ranged and covered stocks respectively. Zero denominators are null
+                    (“—”), never 0.
+                  </td>
+                </tr>
+                <tr>
+                  <td className={cnTd("font-medium")}>Storage &amp; freshness</td>
+                  <td className={TD}>
+                    One aggregate row per trade date, 5-minute slot and universe in{" "}
+                    <Formula>intraday_breadth_snapshots</Formula> (idempotent upsert); no per-stock
+                    ticks are stored, so a full year is roughly 18,750 rows (a few MB on the 1 GB
+                    Neon tier). Freshness key <Formula>intraday_breadth</Formula>: missing token marks
+                    it Unavailable without an ingestion-run row; a fetch failure or rejected sample
+                    marks it Update Failed and keeps the last successful samples visible.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+
         {/* Sector intelligence */}
         <Panel>
           <PanelHeader
@@ -615,7 +697,11 @@ export default function MethodologyPage() {
                     “Show all” link. Size uses the NSE index proxy (Large = Nifty 100, Mid = Midcap
                     150, Small = Smallcap 250) and recent IPOs use the listing date within 365 days.
                     Cup-with-handle is an explicitly labelled price-only proxy: trend intact, 3–20%
-                    below the 52W high, 60D range ≤ 25% and 10D range ≤ 0.55× the 60D range.
+                    below the 52W high, 60D range ≤ 25% and 10D range ≤ 0.55× the 60D range. Saved
+                    custom presets (<Formula>screener_presets</Formula>) store a name plus the 1–10
+                    active custom filters (max 50 presets, names unique case-insensitively); applying
+                    one reopens the Custom screen pre-filled and recomputes results from the latest
+                    stored EOD session — results are never stored.
                   </td>
                 </tr>
               </tbody>
@@ -1233,9 +1319,13 @@ export default function MethodologyPage() {
             </div>
             <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-muted">
               <li>
-                <span className="font-medium text-ink">End-of-day only.</span> No live prices,
-                intraday breadth or tick data. Values update after the NSE Bhavcopy and index files
-                are published (~18:30 IST) and the engine runs.
+                <span className="font-medium text-ink">End-of-day core, optional intraday breadth.</span>{" "}
+                Prices, indicators, EOD breadth, sectors, flows and reports are end-of-day: values
+                update after the NSE Bhavcopy and index files are published (~18:30 IST) and the
+                engine runs. The only intraday series is the optional broker-quote intraday breadth
+                (<Formula>intraday_v1.0</Formula>) — 5-minute aggregate snapshots from 09:15 to 15:30
+                IST, one row per slot, never per-stock ticks, streaming quotes or live price charts —
+                and it exists only for slots where the local job actually ran.
               </li>
               <li>
                 <span className="font-medium text-ink">Sector price tabs are price-only;</span>{" "}
@@ -1282,7 +1372,8 @@ export default function MethodologyPage() {
               <li>
                 <span className="font-medium text-ink">Reports are EOD-only and non-AI.</span>{" "}
                 Morning, preliminary and final editions are deterministic code output from stored
-                tables plus a Yahoo global snapshot and RSS link-outs. GIFT Nifty, intraday charts,
+                tables plus a Yahoo global snapshot and RSS link-outs (the optional intraday breadth
+                series is not an input). GIFT Nifty, intraday charts,
                 deal values, detailed corporate calendars and confirmed same-day filings have no
                 free stored source and are always shown as Unavailable. Preliminary index quotes
                 from Yahoo Finance are not official NSE closes and are labelled as such.

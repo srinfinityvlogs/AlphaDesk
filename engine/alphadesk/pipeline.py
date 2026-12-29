@@ -299,6 +299,24 @@ DEFAULT_DATA_SOURCES = [
         "terms_note": "Internal operations: health-check digests delivered to the owner's Telegram, and portable gzipped JSONL backups of the AlphaDesk database stored locally. No external data is collected.",
         "personal_only": False,
     },
+    {
+        "code": "UPSTOX_MARKET_QUOTES",
+        "name": "Upstox Market Quote v3 — NSE Mainboard Full Quotes (intraday breadth input)",
+        "base_url": "https://api.upstox.com/v3/market-quote/quotes",
+        "classification": "B",
+        "expected_schedule": "Trading days every 5 minutes 09:15–15:30 IST (optional local cron; 500 keys per request)",
+        "terms_note": "Read-only full-market quote snapshots fetched with the owner's Upstox Analytics Token (personal use only). Up to 500 instrument keys per request, ~6 requests per sample; only aggregate breadth counters are stored — no per-stock ticks, depth or order data. Respect Upstox API rate limits and terms; revoke the token to stop access.",
+        "personal_only": True,
+    },
+    {
+        "code": "ALPHADESK_INTRADAY_ENGINE",
+        "name": "AlphaDesk Intraday Breadth (intraday_v1.0)",
+        "base_url": "internal://alphadesk/intraday",
+        "classification": "E",
+        "expected_schedule": "Per stored sample (optional local cron: trading days every 5 min, 09:15–15:30 IST)",
+        "terms_note": "Aggregate intraday breadth computed from stored Upstox quote snapshots: advance/decline/unchanged counts, near day high/low by range position, average range position and average change. One aggregate row per 5-minute slot; not investment advice.",
+        "personal_only": False,
+    },
 ]
 
 

@@ -1,8 +1,8 @@
 # PROJECT OVERVIEW — Personal Indian Equity Market Intelligence Platform
 
 > **Working Name:** AlphaDesk
-> **Status:** **Phases 1–7 Built, Verified & Deployed** (GitHub `srinfinityvlogs/AlphaDesk` + Vercel + Neon Postgres 18.7); Telegram configured for report pushes and Phase 7 health alerts
-> **Last Updated:** 2026-12-28 (IST) — Phase 7 shipped (`ops_v1.0`: `alert-health` Telegram digests with fingerprint dedupe/recovery, portable gzip JSONL `backup`/`restore`, `ops_health`/`ops_backups` freshness; `/watchlist` + stock-detail star; optional manual `/journal`; `/data-health` Operations panel; optional `APP_ACCESS_PIN` gate via middleware; security headers; `npm audit` 0 vulnerabilities via lockfile regen). **Not built (deferred, no dead controls):** broker-API Intraday Breadth, saved `screener_presets`. Neon project `dry-surf-96033740`, branch `br-bitter-heart-bijlfpz1` live (**435 MB / 42.5%**, **26 `public` tables**, **23 sources**, **17 freshness datasets**, 437 runs, 18 `research_studies` snapshots, first local backup 62.23 MB / 1,388,223 rows)
+> **Status:** **Phases 1–8 Built, Verified & Deployed** (GitHub `srinfinityvlogs/AlphaDesk` + Vercel + Neon Postgres 18.7); Telegram configured for report pushes and Phase 7 health alerts
+> **Last Updated:** 2026-12-29 (IST) — Phase 8 shipped the two optional Phase 7 items: **saved screener presets** (`screener_presets` + `GET/POST /api/screener-presets`, `PATCH/DELETE /api/screener-presets/[id]` + save/apply/rename/delete UI on `/screeners`) and **optional broker-API Intraday Breadth** (`intraday_v1.0`: Upstox Market Quote v3 collector, `alphadesk intraday-breadth`, `intraday_breadth_snapshots`, `intraday_breadth` freshness key, chart + recent-samples section on `/breadth`, `/api/breadth` intraday payload, `/data-health` tiles; 28 tables, 25 sources, 122 tests). The intraday job is optional and not scheduled by default, so `/breadth` shows an honest setup/empty state until it runs. Neon project `dry-surf-96033740`, branch `br-bitter-heart-bijlfpz1` live (**435 MB / 42.5%**, **28 `public` tables**, **25 sources**, **17 freshness datasets**, 441 runs, 18 `research_studies` snapshots, first local backup 62.23 MB / 1,388,223 rows)
 
 ---
 
@@ -17,8 +17,9 @@ Build a practical, fast, accurate, **personal-use Indian Equity Market Intellige
 - Institutional fund flows (daily provisional FII/DII cash + fortnightly NSDL FPI sector flows)
 - Automated daily market reports (`08:30 IST Pre-Market`, `16:15 IST Preliminary`, `20:00 IST Final` in `Asia/Kolkata` timezone, deterministic `report_v1.0`)
 - Long-term market data studies (`study_v1.0`: 20-year archive, Daily Data Points, Multibaggers, Comebacks, thematic growth baskets with custom curation — survivorship bias disclosed)
-- Personal workspace (Phase 7: Watchlist, optional manual Trading Journal) and operations (`ops_v1.0`: Telegram health alerts, local backups)
-- Full **source transparency** and **data health monitoring** (expanded in Phase 7 with the Operations panel)
+- Personal workspace (Phase 7: Watchlist, optional manual Trading Journal; Phase 8: saved custom-screener presets) and operations (`ops_v1.0`: Telegram health alerts, local backups)
+- Optional intraday breadth (Phase 8 `intraday_v1.0`: Upstox Market Quote v3 aggregate samples every 5 minutes 09:15–15:30 IST, near-high/near-low/advancing chart on `/breadth`)
+- Full **source transparency** and **data health monitoring** (expanded in Phase 7 with the Operations panel; Phase 8 adds optional `intraday_breadth` freshness and workspace tiles)
 
 ---
 
@@ -48,7 +49,7 @@ Build a practical, fast, accurate, **personal-use Indian Equity Market Intellige
 
 ## 4. Local Workspace Context
 
-- **Target Project Directory:** `/Users/travelandfood/Desktop/Alpha Project/` (AlphaDesk engine, web app and architecture docs; Phases 1–7 built and verified).
+- **Target Project Directory:** `/Users/travelandfood/Desktop/Alpha Project/` (AlphaDesk engine, web app and architecture docs; Phases 1–8 built and verified).
 - **Separate Existing Project Detected:** `/Users/travelandfood/AlphaLog/` contains an existing Google Apps Script + Telegram Bot stock watchlist tracker. It is untouched and kept separate. Phase 5's optional Telegram push and Phase 7 health alerts use env-configured `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` (the AlphaLog bot was not reused directly).
 
 ---
@@ -64,7 +65,7 @@ Build a practical, fast, accurate, **personal-use Indian Equity Market Intellige
 | [DATA_AVAILABILITY.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATA_AVAILABILITY.md) | A–E availability classifications + Sourced vs. Calculated metrics register |
 | [DATABASE_SCHEMA.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATABASE_SCHEMA.md) | Entities, ER diagram, tables, indexes, and storage budget math |
 | [DATA_PIPELINE.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATA_PIPELINE.md) | Pipeline contract, schedules, IST holiday gating, Data Health, report engine, Phase 6 archive & study runner |
-| [DEVELOPMENT_ROADMAP.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEVELOPMENT_ROADMAP.md) | Phase 0–7 roadmap, Phase 1 detailed scope, as-built notes per phase and Risk Assessment |
+| [DEVELOPMENT_ROADMAP.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEVELOPMENT_ROADMAP.md) | Phase 0–8 roadmap, Phase 1 detailed scope, as-built notes per phase and Risk Assessment |
 | [DEPLOYMENT.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEPLOYMENT.md) | GitHub Actions report schedule, Vercel + Neon deployment, local Mac NSE cron, Upstox token and Telegram setup |
 | [IMPLEMENTATION_STATUS.md](file:///Users/travelandfood/Desktop/Alpha%20Project/IMPLEMENTATION_STATUS.md) | Living progress tracker across phases |
 | [CHANGELOG.md](file:///Users/travelandfood/Desktop/Alpha%20Project/CHANGELOG.md) | Chronological project changelog |

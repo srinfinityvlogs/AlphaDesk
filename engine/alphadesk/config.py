@@ -182,6 +182,29 @@ class OpsConfig:
 
 
 @dataclass(frozen=True)
+class IntradayConfig:
+    """Configurable rules for broker-API Intraday Breadth (intraday_v1.0)."""
+
+    formula_version: str = "intraday_v1.0"
+    # Upstox full market quotes (personal Analytics Token; max 500 instrument keys per request).
+    quote_url: str = "https://api.upstox.com/v3/market-quote/quotes"
+    quote_batch_size: int = 500
+    quote_timeout_s: float = 25.0
+    sample_interval_minutes: int = 5
+    # Last sample slot is 15:30; runs up to 15:34:59 still map to the 15:30 slot.
+    session_open_ist: str = "09:15"
+    session_close_ist: str = "15:30"
+    # Range position = (LTP - day low) / (day high - day low), 0..1.
+    near_high_min_range_pos: float = 0.80  # top 20% of the day's range
+    near_low_max_range_pos: float = 0.20  # bottom 20% of the day's range
+    # Guard rails: a sample is rejected when quote coverage is too low, or not stored yet when
+    # too few stocks have an established intraday range (early opening minutes).
+    min_covered_pct: float = 80.0
+    min_ranged_stocks: int = 100
+    mainboard_series: tuple[str, ...] = ("EQ", "BE", "BZ")
+
+
+@dataclass(frozen=True)
 class Settings:
     app_name: str = field(default_factory=lambda: os.getenv("APP_NAME", "AlphaDesk"))
     database_url: str = field(
@@ -206,6 +229,7 @@ class Settings:
     reports: ReportConfig = field(default_factory=ReportConfig)
     research: "ResearchConfig" = field(default_factory=lambda: ResearchConfig())
     ops: OpsConfig = field(default_factory=OpsConfig)
+    intraday: IntradayConfig = field(default_factory=IntradayConfig)
 
     @property
     def raw_dir(self) -> Path:
@@ -245,5 +269,6 @@ def get_settings(db_override: str | None = None) -> Settings:
             reports=base.reports,
             research=base.research,
             ops=base.ops,
+            intraday=base.intraday,
         )
     return base

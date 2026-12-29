@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -22,10 +23,12 @@ from alphadesk.models import (
     IndexDaily,
     IndexRrgDaily,
     InstitutionalFlowDaily,
+    IntradayBreadthSnapshot,
     JournalEntry,
     MarketBreadthDaily,
     Report,
     ResearchStudy,
+    ScreenerPreset,
     SectorFundamentalsQuarterly,
     SectorMetricsDaily,
     Stock,
@@ -197,6 +200,15 @@ def main() -> None:
     p_rs.add_argument("file", type=Path)
     p_rs.add_argument("--replace", action="store_true", help="Delete existing rows in the archive's tables before loading")
     p_rs.add_argument("--yes", action="store_true", help="Confirm the restore")
+
+    p_ib = sub.add_parser(
+        "intraday-breadth",
+        help="Broker-API Intraday Breadth (intraday_v1.0): one aggregate Upstox quote sample per 5-min slot, 09:15–15:30 IST",
+    )
+    p_ib.add_argument("--dry-run", action="store_true", help="Fetch and compute; print the sample preview without writing anything")
+    p_ib.add_argument("--force", action="store_true", help="After the close, store the final quote snapshot into the 15:30 IST slot (trading days only)")
+    p_ib.add_argument("--loop", action="store_true", help="Keep running every sample interval until Ctrl-C (for a local background process)")
+    p_ib.add_argument("--interval", type=int, default=None, help="Seconds between samples in --loop mode (default: config 300)")
 
     sub.add_parser("health", help="Print DB row counts and dataset freshness status")
 
@@ -466,6 +478,28 @@ def main() -> None:
             if alert.get("should_send") and not tg.get("sent") and not tg.get("skipped"):
                 raise SystemExit(1)
 
+    elif args.cmd == "intraday-breadth":
+        from alphadesk.intraday import run_intraday_breadth
+
+        init_schema(engine)
+        interval_s = max(30, int(args.interval or settings.intraday.sample_interval_minutes * 60))
+        while True:
+            res = run_intraday_breadth(engine, settings, dry_run=args.dry_run, force=args.force)
+            stamp = now_ist().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[{stamp} IST] Intraday breadth: {res['status']} — {res.get('message', '')}")
+            if args.dry_run and res.get("pct_near_high") is not None:
+                print(
+                    f"  sample {res.get('sample_time_ist')} IST · covered {res.get('covered_stocks')}/{res.get('universe_total')} "
+                    f"· ranged {res.get('ranged_stocks')} · near high {res.get('pct_near_high')}% / near low {res.get('pct_near_low')}% "
+                    f"· adv {res.get('advances')} / dec {res.get('declines')} / unch {res.get('unchanged')} "
+                    f"· avg range pos {res.get('avg_range_pos')} · batches {res.get('batches')}"
+                )
+            if not args.loop:
+                if res["status"] == "FAILED":
+                    raise SystemExit(1)
+                break
+            time.sleep(interval_s)
+
     elif args.cmd == "test-telegram":
         from alphadesk.ops.health import test_telegram
 
@@ -525,6 +559,8 @@ def main() -> None:
                 ("theme_baskets", ThemeBasket),
                 ("watchlists", Watchlist),
                 ("journal_entries", JournalEntry),
+                ("screener_presets", ScreenerPreset),
+                ("intraday_breadth_snapshots", IntradayBreadthSnapshot),
             ]:
                 cnt = conn.execute(select(func.count()).select_from(tbl)).scalar_one()
                 print(f"  {label:<24}: {cnt:,}")
