@@ -381,3 +381,40 @@ def test_cli_light_command_skips_db_preflight(monkeypatch):
 
     build_engine.assert_not_called()
     ensure.assert_not_called()
+
+
+# ------------------------------------------------------------- hostaddr pre-resolve
+
+def _fake_getaddrinfo(monkeypatch, infos):
+    monkeypatch.setattr(db.socket, "getaddrinfo", lambda *a, **k: infos)
+
+
+def test_resolve_hostaddr_prefers_ipv4(monkeypatch):
+    _fake_getaddrinfo(monkeypatch, [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2406:da18::1", 5432, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("18.136.225.198", 5432)),
+    ])
+    url = "postgresql+psycopg://u:p@ep-x.c-5.ap-southeast-1.aws.neon.tech/db?sslmode=require"
+    assert db._resolve_hostaddr(url) == "18.136.225.198"
+
+
+def test_resolve_hostaddr_ipv6_only(monkeypatch):
+    _fake_getaddrinfo(monkeypatch, [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2406:da18::1", 5432, 0, 0)),
+    ])
+    assert db._resolve_hostaddr("postgresql://u:p@host.example/db") == "2406:da18::1"
+
+
+def test_resolve_hostaddr_skips_ip_and_existing_hostaddr(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("getaddrinfo should not be called")
+    monkeypatch.setattr(db.socket, "getaddrinfo", boom)
+    assert db._resolve_hostaddr("postgresql://u:p@18.136.225.198/db") is None
+    assert db._resolve_hostaddr("postgresql://u:p@host.example/db?hostaddr=1.2.3.4") is None
+
+
+def test_resolve_hostaddr_dns_failure_falls_back(monkeypatch):
+    def fail(*a, **k):
+        raise socket.gaierror(8, "nodename nor servname provided")
+    monkeypatch.setattr(db.socket, "getaddrinfo", fail)
+    assert db._resolve_hostaddr("postgresql://u:p@host.example/db") is None

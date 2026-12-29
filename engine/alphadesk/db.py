@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from alphadesk.models import Base
@@ -50,6 +51,14 @@ def build_engine(database_url: str) -> Engine:
         return engine
 
     # Postgres / Neon Serverless: enable pre-ping (handles scale-to-zero wakes cleanly)
+    connect_args: dict[str, Any] = {"connect_timeout": 20}
+    hostaddr = _resolve_hostaddr(database_url)
+    if hostaddr:
+        # libpq's own resolver intermittently fails on macOS (Errno 8) even when
+        # the system resolver works; pre-resolving in Python and passing
+        # hostaddr bypasses it. `host` stays in the URL, so TLS SNI and
+        # certificate verification still use the hostname (Neon requires SNI).
+        connect_args["hostaddr"] = hostaddr
     return create_engine(
         database_url,
         future=True,
@@ -57,8 +66,44 @@ def build_engine(database_url: str) -> Engine:
         pool_size=3,
         max_overflow=2,
         pool_recycle=240,
-        connect_args={"connect_timeout": 20},
+        connect_args=connect_args,
     )
+
+
+def _resolve_hostaddr(database_url: str) -> str | None:
+    """Resolve the URL hostname to one IP for libpq's ``hostaddr`` parameter.
+
+    Prefers IPv4 (stable across the flaky IPv6 DNS setups seen in the wild).
+    Returns None — leaving libpq to resolve as before — when the host is
+    already an IP, the URL already carries hostaddr, or resolution fails
+    (ensure_connection's retry then handles transient DNS failures).
+    """
+    try:
+        url = make_url(database_url)
+    except Exception:
+        return None
+    host = url.host
+    if not host or "hostaddr" in url.query:
+        return None
+    try:
+        socket.inet_pton(socket.AF_INET, host)
+        return None
+    except OSError:
+        pass
+    try:
+        socket.inet_pton(socket.AF_INET6, host.strip("[]"))
+        return None
+    except OSError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, url.port or 5432, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for info in infos:
+            if info[0] == family:
+                return str(info[4][0])
+    return None
 
 
 # ------------------------------------------------------- connection retry / errors
