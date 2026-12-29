@@ -117,6 +117,17 @@ class FlowConfig:
     nse_fii_dii_api_url: str = "https://www.nseindia.com/api/fiidiiTradeReact"
     # Optional Upstox Market Information API (NSE cash only; needs a personal Analytics Token).
     upstox_base_url: str = "https://api.upstox.com/v2/market"
+    # NSE bulk/block deals: historical CSV download (csv=true returns the full
+    # range; the JSON variant caps at ~70 rows) + latest-day archive CSVs.
+    nse_deals_bootstrap_url: str = "https://www.nseindia.com/report-detail/display-bulk-and-block-deals"
+    nse_deals_api_url: str = "https://www.nseindia.com/api/historicalOR/bulk-block-short-deals"
+    nse_bulk_archive_url: str = "https://nsearchives.nseindia.com/content/equities/bulk.csv"
+    nse_block_archive_url: str = "https://nsearchives.nseindia.com/content/equities/block.csv"
+    # Screener.in quarterly shareholding pattern (aggregated from exchange filings).
+    screener_base_url: str = "https://www.screener.in/company"
+    shareholding_default_limit: int = 750
+    shareholding_min_at20_cr: float = 5.0
+    shareholding_pause_s: float = 1.0
 
 
 @dataclass(frozen=True)

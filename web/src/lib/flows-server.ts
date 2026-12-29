@@ -21,6 +21,10 @@ import {
   type FpiSelectedPeriod,
   type FpiSectorPayload,
   type FpiSectorRow,
+  type DealRow,
+  type DealsPayload,
+  type ShareholdingScreenRow,
+  type ShareholdingScreensPayload,
 } from "./flows";
 
 export interface FlowsPayload {
@@ -366,3 +370,92 @@ async function getFlowsPayloadImpl(period?: string | null): Promise<FlowsPayload
 export const getCashFlowsPayload = cachedRead("getCashFlowsPayload", 300, getCashFlowsPayloadImpl);
 export const getFpiSectorPayload = cachedRead("getFpiSectorPayload", 300, getFpiSectorPayloadImpl);
 export const getFlowsPayload = cachedRead("getFlowsPayload", 300, getFlowsPayloadImpl);
+
+/* ---------------------------------------------------------------------------------------
+ * Bulk/block deals + shareholding screens (Wave B). Tables are additive; guard with
+ * to_regclass so the page renders an empty state before the first sync creates them.
+ * ------------------------------------------------------------------------------------- */
+
+async function tableExists(name: string): Promise<boolean> {
+  const rows = await query<{ ok: boolean }>(
+    `SELECT to_regclass($1) IS NOT NULL AS ok`,
+    [`public.${name}`],
+  );
+  return Boolean(rows[0]?.ok);
+}
+
+async function getDealsPayloadImpl(): Promise<DealsPayload> {
+  if (!(await tableExists("bulk_block_deals"))) {
+    return { rows: [], total: 0, latest_date: null, bulk_count: 0, block_count: 0 };
+  }
+  const [rows, agg] = await Promise.all([
+    query<DealRow>(`
+      SELECT trade_date::text AS trade_date, deal_type, symbol, security_name, client_name,
+             side, quantity::float8 AS quantity, price::float8 AS price,
+             value_cr::float8 AS value_cr, pct_equity::float8 AS pct_equity
+      FROM bulk_block_deals
+      ORDER BY trade_date DESC, value_cr DESC
+      LIMIT 2000
+    `),
+    query<{ total: string; latest_date: string | null; bulk: string; block: string }>(`
+      SELECT COUNT(*)::text AS total, MAX(trade_date)::text AS latest_date,
+             COUNT(*) FILTER (WHERE deal_type = 'BULK')::text AS bulk,
+             COUNT(*) FILTER (WHERE deal_type = 'BLOCK')::text AS block
+      FROM bulk_block_deals
+    `),
+  ]);
+  return {
+    rows: rows.map((r) => ({ ...r, quantity: Number(r.quantity), price: Number(r.price), value_cr: Number(r.value_cr) })),
+    total: Number(agg[0]?.total ?? 0),
+    latest_date: agg[0]?.latest_date ?? null,
+    bulk_count: Number(agg[0]?.bulk ?? 0),
+    block_count: Number(agg[0]?.block ?? 0),
+  };
+}
+
+async function getShareholdingScreensPayloadImpl(): Promise<ShareholdingScreensPayload> {
+  if (!(await tableExists("shareholding_quarterly"))) {
+    return { rows: [], stocks_covered: 0, latest_period_end: null };
+  }
+  const rows = await query<ShareholdingScreenRow>(`
+    WITH ranked AS (
+      SELECT sh.*, ROW_NUMBER() OVER (PARTITION BY sh.stock_id ORDER BY sh.period_end DESC) AS rn
+      FROM shareholding_quarterly sh
+    ),
+    latest_ind AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily)
+    SELECT s.symbol, s.company_name, sec.name AS sector_name,
+           cur.period_end::text AS period_end,
+           prev.period_end::text AS prev_period_end,
+           cur.promoter_pct::float8 AS promoter_pct,
+           cur.fii_pct::float8 AS fii_pct,
+           cur.dii_pct::float8 AS dii_pct,
+           cur.public_pct::float8 AS public_pct,
+           (cur.promoter_pct - prev.promoter_pct)::float8 AS promoter_chg,
+           (cur.fii_pct - prev.fii_pct)::float8 AS fii_chg,
+           (cur.dii_pct - prev.dii_pct)::float8 AS dii_chg,
+           dp.close::float8 AS close,
+           i.rs_rank::float8 AS rs_rank
+    FROM ranked cur
+    JOIN stocks s ON s.stock_id = cur.stock_id
+    LEFT JOIN sectors sec ON sec.sector_id = s.sector_id
+    LEFT JOIN ranked prev ON prev.stock_id = cur.stock_id AND prev.rn = 2
+    LEFT JOIN stock_indicators_daily i
+      ON i.stock_id = cur.stock_id AND i.trade_date = (SELECT d FROM latest_ind)
+    LEFT JOIN daily_prices dp
+      ON dp.stock_id = cur.stock_id AND dp.trade_date = i.trade_date
+    WHERE cur.rn = 1 AND s.is_active AND NOT s.is_etf_or_reit
+    ORDER BY s.symbol ASC
+  `);
+  const latest = rows.reduce<string | null>(
+    (acc, r) => (acc === null || r.period_end > acc ? r.period_end : acc),
+    null,
+  );
+  return { rows, stocks_covered: rows.length, latest_period_end: latest };
+}
+
+export const getDealsPayload = cachedRead("getDealsPayload", 300, getDealsPayloadImpl);
+export const getShareholdingScreensPayload = cachedRead(
+  "getShareholdingScreensPayload",
+  300,
+  getShareholdingScreensPayloadImpl,
+);

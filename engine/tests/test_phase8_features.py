@@ -169,7 +169,7 @@ def test_phase8_tables_constraints_and_sources(tmp_path: Path) -> None:
         seed_reference_tables(conn)
         codes = {r[0] for r in conn.execute(select(DataSource.code)).all()}
     assert {"UPSTOX_MARKET_QUOTES", "ALPHADESK_INTRADAY_ENGINE"} <= codes
-    assert len(codes) == 26  # + NSE_ANNOUNCEMENTS (Wave B3 con-calls)
+    assert len(codes) == 27  # + NSE_ANNOUNCEMENTS, NSE_BULK_BLOCK_DEALS, SCREENER_SHAREHOLDING (Wave B)
 
     ts = datetime(2026, 12, 28, 9, 0, tzinfo=IST)
     with Session(engine) as session:

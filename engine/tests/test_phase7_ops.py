@@ -229,7 +229,7 @@ def test_phase7_tables_models_and_ops_source(tmp_path: Path) -> None:
         codes = {r[0] for r in conn.execute(select(DataSource.code)).all()}
     assert "ALPHADESK_OPS" in codes
     assert {"UPSTOX_MARKET_QUOTES", "ALPHADESK_INTRADAY_ENGINE"} <= codes
-    assert len(codes) == 26  # + NSE_ANNOUNCEMENTS (Wave B3 con-calls)
+    assert len(codes) == 27  # + NSE_ANNOUNCEMENTS, NSE_BULK_BLOCK_DEALS, SCREENER_SHAREHOLDING (Wave B)
 
     ts = NOW
     with Session(engine) as session:

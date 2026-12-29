@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { configuredDbStatus } from "@/lib/db";
-import { getCashFlowsPayload, getFlowsPayload, getFpiSectorPayload } from "@/lib/flows-server";
+import { getCashFlowsPayload, getDealsPayload, getFlowsPayload, getFpiSectorPayload, getShareholdingScreensPayload } from "@/lib/flows-server";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +15,12 @@ export async function GET(req: NextRequest) {
     const part = sp.get("part");
     if (part === "cash") {
       return NextResponse.json({ db, cash: await getCashFlowsPayload() });
+    }
+    if (part === "deals") {
+      return NextResponse.json({ db, deals: await getDealsPayload() });
+    }
+    if (part === "stocks") {
+      return NextResponse.json({ db, stocks: await getShareholdingScreensPayload() });
     }
     if (part === "fpi") {
       return NextResponse.json({ db, fpi: await getFpiSectorPayload(sp.get("period")) });

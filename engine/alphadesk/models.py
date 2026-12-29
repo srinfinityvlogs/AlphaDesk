@@ -620,6 +620,72 @@ class FpiSectorBacktest(Base):
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class BulkBlockDeal(Base):
+    """NSE bulk/block deal disclosures (one row per client/symbol/side/day print).
+
+    ``stock_id`` is nullable: deals print for symbols outside the stored equity
+    master (SME, newly listed, renamed) and are kept with their raw symbol.
+    ``pct_equity`` is only stored when a source provides it — the NSE CSV/API
+    does not, and shares-outstanding is not stored, so it is normally NULL
+    (bulk deals are by definition >0.5% of equity; block deals are >=5 lakh
+    shares or >=₹5 cr in the block window).
+    """
+
+    __tablename__ = "bulk_block_deals"
+
+    deal_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    deal_type: Mapped[str] = mapped_column(String(8), nullable=False)  # BULK | BLOCK
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    stock_id: Mapped[int | None] = mapped_column(ForeignKey("stocks.stock_id"))
+    security_name: Mapped[str | None] = mapped_column(Text)
+    client_name: Mapped[str] = mapped_column(Text, nullable=False)
+    side: Mapped[str] = mapped_column(String(4), nullable=False)  # BUY | SELL
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    price: Mapped[float] = mapped_column(Float, nullable=False)
+    value_cr: Mapped[float] = mapped_column(Float, nullable=False)
+    pct_equity: Mapped[float | None] = mapped_column(Float)
+    remarks: Mapped[str | None] = mapped_column(Text)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("data_sources.source_id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "trade_date", "deal_type", "symbol", "client_name", "side", "quantity", "price",
+            name="uq_bulk_block_deals_print",
+        ),
+        Index("ix_bulk_block_deals_date", "trade_date"),
+        Index("ix_bulk_block_deals_symbol_date", "symbol", "trade_date"),
+    )
+
+
+class ShareholdingQuarterly(Base):
+    """Quarterly shareholding pattern summary (% of shares) per stock.
+
+    Source is the Screener.in company page (aggregated from exchange filings):
+    promoter / FII / DII / government / public. Screener does not split mutual
+    funds out of DII and does not publish promoter pledge, so ``mf_pct`` and
+    ``pledge_pct`` stay NULL until a filing-level source is added — they are
+    never estimated.
+    """
+
+    __tablename__ = "shareholding_quarterly"
+
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.stock_id"), primary_key=True)
+    period_end: Mapped[date] = mapped_column(Date, primary_key=True)
+    promoter_pct: Mapped[float | None] = mapped_column(Float)
+    fii_pct: Mapped[float | None] = mapped_column(Float)
+    dii_pct: Mapped[float | None] = mapped_column(Float)
+    mf_pct: Mapped[float | None] = mapped_column(Float)
+    government_pct: Mapped[float | None] = mapped_column(Float)
+    public_pct: Mapped[float | None] = mapped_column(Float)
+    pledge_pct: Mapped[float | None] = mapped_column(Float)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("data_sources.source_id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_shareholding_period", "period_end"),)
+
+
 # --- Group 8: Phase 5 Automated Reports (immutable, deterministic snapshots) ---
 
 

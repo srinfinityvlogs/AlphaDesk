@@ -46,6 +46,8 @@ REVALIDATE_COMMANDS = {
     "backfill-fpi-sectors",
     "sync-fii-dii",
     "sync-concalls",
+    "sync-deals",
+    "sync-shareholding",
     "import-fpi-sectors",
     "recompute-flows",
     "generate-report",
@@ -146,6 +148,24 @@ def _main() -> None:
     p_concalls.add_argument("--days", type=int, default=45, help="Announcement lookback window in days (default: 45)")
     p_concalls.add_argument("--end", type=str, default=None, help="Window end YYYY-MM-DD (default: today IST)")
     p_concalls.add_argument("--no-summaries", action="store_true", help="Skip transcript PDF download + extractive summaries")
+    p_deals = sub.add_parser(
+        "sync-deals",
+        help="Sync NSE bulk + block deal disclosures (historical CSV range; archive fallback)",
+    )
+    p_deals.add_argument("--days", type=int, default=7, help="Trailing calendar days to sync (default: 7)")
+    p_deals.add_argument("--from", dest="from_date", type=str, default=None, help="Start YYYY-MM-DD (backfill range)")
+    p_deals.add_argument("--to", dest="to_date", type=str, default=None, help="End YYYY-MM-DD (default: today IST)")
+    p_deals.add_argument("--refresh", action="store_true", help="Bypass cached NSE CSV snapshots")
+
+    p_shp = sub.add_parser(
+        "sync-shareholding",
+        help="Sync quarterly shareholding patterns from Screener (resumable, rate-limited)",
+    )
+    p_shp.add_argument("--limit", type=int, default=None, help="Max stocks by AT20 turnover (default: config, 750)")
+    p_shp.add_argument("--min-at20", type=float, default=None, help="Minimum 20-day median turnover in ₹ cr (default: 5)")
+    p_shp.add_argument("--symbols", type=str, default=None, help="Comma-separated NSE symbols instead of a turnover screen")
+    p_shp.add_argument("--pause", type=float, default=None, help="Polite pause between symbols in seconds (default: 1.0)")
+    p_shp.add_argument("--force", action="store_true", help="Refetch even symbols already holding the latest quarter")
 
     p_ifpi = sub.add_parser(
         "import-fpi-sectors",
@@ -283,7 +303,9 @@ def _main() -> None:
             run_manual_results_import,
             run_seed_master,
             run_sync_concalls,
+            run_sync_deals,
             run_sync_fii_dii,
+            run_sync_shareholding,
             run_sync_flows,
             run_sync_index_history,
             run_sync_nsdl_fpi,
@@ -492,6 +514,35 @@ def _main() -> None:
             summarise=not args.no_summaries,
         )
         print(f"Con-calls: {res}")
+    elif args.cmd == "sync-deals":
+        init_schema(engine)
+        res = run_sync_deals(
+            engine,
+            settings,
+            days=args.days,
+            start=date.fromisoformat(args.from_date) if args.from_date else None,
+            end=date.fromisoformat(args.to_date) if args.to_date else None,
+            refresh=args.refresh,
+        )
+        print(f"NSE bulk/block deals: {res}")
+        if res.get("error"):
+            raise SystemExit(1)
+
+    elif args.cmd == "sync-shareholding":
+        init_schema(engine)
+        syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()] if args.symbols else None
+        res = run_sync_shareholding(
+            engine,
+            settings,
+            symbols=syms,
+            limit=args.limit,
+            min_at20_cr=args.min_at20,
+            pause_s=args.pause,
+            force=args.force,
+        )
+        print(f"Shareholding sync: {res}")
+        if res.get("error"):
+            raise SystemExit(1)
 
     elif args.cmd == "import-fpi-sectors":
         init_schema(engine)
@@ -661,6 +712,7 @@ def _main() -> None:
         from sqlalchemy import func, select
 
         from alphadesk.models import (
+            BulkBlockDeal,
             CorporateEvent,
             DailyPrice,
             DatasetFreshness,
@@ -678,6 +730,7 @@ def _main() -> None:
             ScreenerPreset,
             SectorFundamentalsQuarterly,
             SectorMetricsDaily,
+            ShareholdingQuarterly,
             Stock,
             ThemeBasket,
             Watchlist,
@@ -698,6 +751,8 @@ def _main() -> None:
                 ("institutional_flows_daily", InstitutionalFlowDaily),
                 ("fpi_sector_flows", FpiSectorFlow),
                 ("fpi_sector_backtest", FpiSectorBacktest),
+                ("bulk_block_deals", BulkBlockDeal),
+                ("shareholding_quarterly", ShareholdingQuarterly),
                 ("reports", Report),
                 ("research_studies", ResearchStudy),
                 ("theme_baskets", ThemeBasket),

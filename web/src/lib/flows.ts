@@ -406,3 +406,51 @@ export function heatScale(values: Array<number | null>): number {
   const idx = Math.min(abs.length - 1, Math.floor(abs.length * 0.95));
   return Math.max(abs[idx], 1);
 }
+
+/* ---------------------------------------------------------------------------------------
+ * Bulk/block deals + shareholding screens (Wave B)
+ * ------------------------------------------------------------------------------------- */
+
+export interface DealRow {
+  trade_date: string;
+  deal_type: "BULK" | "BLOCK";
+  symbol: string;
+  security_name: string | null;
+  client_name: string;
+  side: "BUY" | "SELL";
+  quantity: number;
+  price: number;
+  value_cr: number;
+  pct_equity: number | null;
+}
+
+export interface DealsPayload {
+  rows: DealRow[];
+  total: number;
+  latest_date: string | null;
+  bulk_count: number;
+  block_count: number;
+}
+
+export interface ShareholdingScreenRow {
+  symbol: string;
+  company_name: string;
+  sector_name: string | null;
+  period_end: string;
+  prev_period_end: string | null;
+  promoter_pct: number | null;
+  fii_pct: number | null;
+  dii_pct: number | null;
+  public_pct: number | null;
+  promoter_chg: number | null;
+  fii_chg: number | null;
+  dii_chg: number | null;
+  close: number | null;
+  rs_rank: number | null;
+}
+
+export interface ShareholdingScreensPayload {
+  rows: ShareholdingScreenRow[];
+  stocks_covered: number;
+  latest_period_end: string | null;
+}

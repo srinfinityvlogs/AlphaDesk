@@ -60,7 +60,9 @@ from alphadesk.collectors.nse_indices import (
     sync_daily_indices,
     sync_index_history,
 )
+from alphadesk.collectors.nse_deals import fetch_deals_range, fetch_latest_deals_archive
 from alphadesk.collectors.nse_master import sync_equity_master, sync_index_constituents
+from alphadesk.collectors.screener_shareholding import fetch_shareholding
 from alphadesk.collectors.nsdl_fpi import (
     fetch_fortnight_data,
     fetch_fortnight_options,
@@ -72,6 +74,7 @@ from alphadesk.config import Settings
 from alphadesk.db import upsert_rows
 from alphadesk.models import (
     Concall,
+    BulkBlockDeal,
     CorporateAction,
     CorporateEvent,
     DailyPrice,
@@ -91,6 +94,7 @@ from alphadesk.models import (
     Sector,
     SectorFundamentalsQuarterly,
     SectorMetricsDaily,
+    ShareholdingQuarterly,
     Stock,
     StockIndicatorDaily,
 )
@@ -487,6 +491,21 @@ DEFAULT_DATA_SOURCES = [
         "classification": "B",
         "expected_schedule": "Daily (results season: several times a day)",
         "terms_note": "SEBI LODR Regulation 30 filings via NSE's public announcements JSON; attachment PDFs on nsearchives. NSE terms restrict automated collection/redistribution — personal research use only, polite throttle, residential IP recommended. Summaries are extractive keyword quotes, not AI-generated.",
+        "code": "NSE_BULK_BLOCK_DEALS",
+        "name": "NSE Bulk & Block Deal Disclosures",
+        "base_url": "https://www.nseindia.com/report-detail/display-bulk-and-block-deals",
+        "classification": "B",
+        "expected_schedule": "Trading days after close (historical CSV range download)",
+        "terms_note": "Official NSE client-level bulk (>0.5% equity) and block deal disclosures. % of equity is not published and is never estimated. Residential IP recommended; personal research use.",
+        "personal_only": True,
+    },
+    {
+        "code": "SCREENER_SHAREHOLDING",
+        "name": "Screener.in Quarterly Shareholding Pattern (aggregated filings)",
+        "base_url": "https://www.screener.in/company",
+        "classification": "B",
+        "expected_schedule": "Quarterly, after results season (resumable sync)",
+        "terms_note": "Third-party aggregation of exchange shareholding filings: promoter/FII/DII/government/public %. No MF split and no promoter pledge — those stay blank. Personal research only, polite rate limit, no redistribution.",
         "personal_only": True,
     },
     {
@@ -3800,3 +3819,296 @@ def run_sync_concalls(
                 "Update Failed", "Daily", details={"error": str(exc)[:500]},
             )
         return {"error": str(exc), "window": f"{start}..{end}"}
+# --- Wave B: bulk/block deals + shareholding patterns -------------------------
+
+def _refresh_deals_freshness(conn: Connection, *, error: str | None = None,
+                             extra: dict[str, Any] | None = None) -> None:
+    src = _get_source_id(conn, "NSE_BULK_BLOCK_DEALS")
+    total, latest = conn.execute(
+        select(func.count(), func.max(BulkBlockDeal.trade_date)).select_from(BulkBlockDeal)
+    ).one()
+    details: dict[str, Any] = {"rows": int(total)}
+    if extra:
+        details.update(extra)
+    if error:
+        details["error"] = error
+    _update_freshness(
+        conn, "bulk_block_deals", "NSE Bulk & Block Deals", src,
+        "Update Failed" if error else ("Latest Available" if total else "Unavailable"),
+        "Trading days after close",
+        latest_data_date=latest, row_count=int(total),
+        warning_count=1 if error else 0, details=details,
+        succeeded=(not error and total > 0),
+    )
+
+
+def run_sync_deals(
+    engine: Engine,
+    settings: Settings,
+    *,
+    days: int = 7,
+    start: date | None = None,
+    end: date | None = None,
+    refresh: bool = False,
+    run_date: date | None = None,
+) -> dict[str, Any]:
+    """Sync NSE bulk + block deals for a date range (default: trailing ``days``).
+
+    Primary path is the historical CSV download per deal type; if that is
+    blocked/fails, falls back to the latest-day archive CSVs so at least the
+    most recent session lands. Fail-soft: errors land in freshness + summary.
+    """
+    cfg = settings.flows
+    today = run_date or now_ist().date()
+    end_dt = end or today
+    start_dt = start or (end_dt - timedelta(days=max(1, days) - 1))
+    with engine.begin() as conn:
+        seed_reference_tables(conn)
+        src = _get_source_id(conn, "NSE_BULK_BLOCK_DEALS")
+        run_id = _log_run_start(conn, src, "sync_bulk_block_deals", end_dt)
+
+    t0 = time.monotonic()
+    client = _make_client(settings)
+    records: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    used_archive = False
+    for deal_type in ("BULK", "BLOCK"):
+        try:
+            records.extend(fetch_deals_range(client, cfg, deal_type, start_dt, end_dt, refresh=refresh))
+        except Exception as exc:  # noqa: BLE001 - fall back to latest-day archive
+            logger.warning("Deals %s range fetch failed (%s); trying archive CSV", deal_type, exc)
+            errors[deal_type] = str(exc)[:300]
+            try:
+                records.extend(
+                    fetch_latest_deals_archive(client, cfg, deal_type, on_date=today, refresh=refresh)
+                )
+                used_archive = True
+                errors.pop(deal_type, None)
+            except Exception as exc2:  # noqa: BLE001
+                errors[deal_type] = f"{errors[deal_type]}; archive: {exc2}"[:300]
+
+    # Dedupe identical prints (range + archive overlap) before upsert.
+    deduped: dict[tuple, dict[str, Any]] = {}
+    for r in records:
+        key = (r["trade_date"], r["deal_type"], r["symbol"], r["client_name"],
+               r["side"], r["quantity"], r["price"])
+        deduped[key] = r
+    records = list(deduped.values())
+
+    error = "; ".join(f"{k}: {v}" for k, v in errors.items()) if len(errors) == 2 else None
+    upserted = 0
+    unmatched = 0
+    try:
+        with engine.begin() as conn:
+            by_symbol = {
+                r.symbol: r.stock_id
+                for r in conn.execute(select(Stock.symbol, Stock.stock_id)).all()
+            }
+            now = now_ist()
+            db_rows = []
+            for r in records:
+                sid = by_symbol.get(r["symbol"])
+                if sid is None:
+                    unmatched += 1
+                db_rows.append({**r, "stock_id": sid, "source_id": src, "updated_at": now})
+            upserted = upsert_rows(
+                conn, BulkBlockDeal.__table__, db_rows,
+                conflict_cols=["trade_date", "deal_type", "symbol", "client_name",
+                               "side", "quantity", "price"],
+                update_cols=["stock_id", "security_name", "value_cr", "remarks",
+                             "source_id", "updated_at"],
+            )
+            status = "FAILED" if error and not records else ("PARTIAL" if errors else "SUCCESS")
+            _log_run_end(conn, run_id, t0, status, rows_in=len(records),
+                         rows_upserted=upserted, rows_rejected=unmatched,
+                         error_message=error)
+            _refresh_deals_freshness(conn, error=error, extra={
+                "last_sync": {"from": start_dt.isoformat(), "to": end_dt.isoformat(),
+                              "rows": len(records), "unmatched_symbols": unmatched,
+                              "used_archive_fallback": used_archive, "errors": errors},
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("sync_bulk_block_deals failed")
+        error = str(exc)
+        with engine.begin() as conn:
+            _log_run_end(conn, run_id, t0, "FAILED", error_message=error[:1000])
+            _refresh_deals_freshness(conn, error=error)
+
+    latest = max((r["trade_date"] for r in records), default=None)
+    return {
+        "from": start_dt.isoformat(), "to": end_dt.isoformat(),
+        "rows_in": len(records), "rows_upserted": upserted,
+        "bulk": sum(1 for r in records if r["deal_type"] == "BULK"),
+        "block": sum(1 for r in records if r["deal_type"] == "BLOCK"),
+        "unmatched_symbols": unmatched, "used_archive_fallback": used_archive,
+        "latest_trade_date": latest.isoformat() if latest else None,
+        "errors": errors, "error": error,
+    }
+
+
+def _latest_completed_quarter_end(today: date) -> date:
+    """Most recent calendar quarter-end on/before today."""
+    from calendar import monthrange
+
+    q_month = ((today.month - 1) // 3) * 3 + 3
+    candidate = date(today.year, q_month, monthrange(today.year, q_month)[1])
+    if candidate <= today:
+        return candidate
+    prev_month = q_month - 3
+    year = today.year if prev_month > 0 else today.year - 1
+    prev_month = prev_month or 12
+    return date(year, prev_month, monthrange(year, prev_month)[1])
+
+
+def _refresh_shareholding_freshness(conn: Connection, *, error: str | None = None,
+                                    extra: dict[str, Any] | None = None) -> None:
+    src = _get_source_id(conn, "SCREENER_SHAREHOLDING")
+    total, latest, stocks = conn.execute(
+        select(func.count(), func.max(ShareholdingQuarterly.period_end),
+               func.count(func.distinct(ShareholdingQuarterly.stock_id)))
+        .select_from(ShareholdingQuarterly)
+    ).one()
+    details: dict[str, Any] = {"rows": int(total), "stocks_covered": int(stocks),
+                               "mf_and_pledge": "not published by source; stored NULL"}
+    if extra:
+        details.update(extra)
+    if error:
+        details["error"] = error
+    _update_freshness(
+        conn, "shareholding", "Quarterly Shareholding Patterns", src,
+        "Update Failed" if error else ("Latest Available" if total else "Unavailable"),
+        "Quarterly (resumable sync)",
+        latest_data_date=latest, row_count=int(total),
+        warning_count=1 if error else 0, details=details,
+        succeeded=(not error and total > 0),
+    )
+
+
+def run_sync_shareholding(
+    engine: Engine,
+    settings: Settings,
+    *,
+    symbols: list[str] | None = None,
+    limit: int | None = None,
+    min_at20_cr: float | None = None,
+    pause_s: float | None = None,
+    force: bool = False,
+    run_date: date | None = None,
+) -> dict[str, Any]:
+    """Sync quarterly shareholding patterns (Screener), resumable + rate-limited.
+
+    Universe defaults to the most liquid ``limit`` stocks by AT20 (latest
+    indicators). Symbols already holding the latest completed quarter are
+    skipped unless ``force`` — re-running after an interruption resumes.
+    Per-symbol failures are recorded and skipped; a blocked streak aborts.
+    """
+    cfg = settings.flows
+    today = run_date or now_ist().date()
+    pause = cfg.shareholding_pause_s if pause_s is None else pause_s
+    with engine.begin() as conn:
+        seed_reference_tables(conn)
+        src = _get_source_id(conn, "SCREENER_SHAREHOLDING")
+        run_id = _log_run_start(conn, src, "sync_shareholding", today)
+
+    t0 = time.monotonic()
+    with engine.connect() as conn:
+        if symbols:
+            wanted = [s.strip().upper() for s in symbols if s.strip()]
+            rows = conn.execute(
+                select(Stock.stock_id, Stock.symbol).where(Stock.symbol.in_(wanted))
+            ).all()
+            order = {s: i for i, s in enumerate(wanted)}
+            universe = sorted(rows, key=lambda r: order.get(r.symbol, 9999))
+            unknown = sorted(set(wanted) - {r.symbol for r in rows})
+        else:
+            latest_ind = conn.execute(
+                select(func.max(StockIndicatorDaily.trade_date))
+            ).scalar_one_or_none()
+            q = (
+                select(Stock.stock_id, Stock.symbol)
+                .join(StockIndicatorDaily, StockIndicatorDaily.stock_id == Stock.stock_id)
+                .where(
+                    StockIndicatorDaily.trade_date == latest_ind,
+                    Stock.is_active.is_(True),
+                    Stock.is_etf_or_reit.is_(False),
+                    StockIndicatorDaily.at20_cr >= (min_at20_cr or cfg.shareholding_min_at20_cr),
+                )
+                .order_by(StockIndicatorDaily.at20_cr.desc())
+                .limit(limit or cfg.shareholding_default_limit)
+            )
+            universe = conn.execute(q).all()
+            unknown = []
+        existing_latest: dict[int, date] = {}
+        if universe:
+            existing_latest = {
+                sid: pe for sid, pe in conn.execute(
+                    select(ShareholdingQuarterly.stock_id,
+                           func.max(ShareholdingQuarterly.period_end))
+                    .where(ShareholdingQuarterly.stock_id.in_([r.stock_id for r in universe]))
+                    .group_by(ShareholdingQuarterly.stock_id)
+                ).all()
+            }
+
+    target_quarter = _latest_completed_quarter_end(today)
+    client = _make_client(settings)
+    fetched = skipped = failed = rows_upserted = 0
+    error_samples: list[str] = []
+    consecutive_failures = 0
+    aborted = False
+    for idx, row in enumerate(universe, start=1):
+        if not force and existing_latest.get(row.stock_id, date.min) >= target_quarter:
+            skipped += 1
+            continue
+        if fetched + failed > 0 and pause > 0:
+            time.sleep(pause)
+        try:
+            records = fetch_shareholding(client, cfg, row.symbol, on_date=today, refresh=force)
+            now = now_ist()
+            db_rows = [
+                {**r, "stock_id": row.stock_id, "source_id": src, "updated_at": now}
+                for r in records
+            ]
+            with engine.begin() as conn:
+                rows_upserted += upsert_rows(
+                    conn, ShareholdingQuarterly.__table__, db_rows,
+                    conflict_cols=["stock_id", "period_end"],
+                )
+            fetched += 1
+            consecutive_failures = 0
+        except Exception as exc:  # noqa: BLE001 - per-symbol fail-soft
+            failed += 1
+            consecutive_failures += 1
+            if len(error_samples) < 8:
+                error_samples.append(f"{row.symbol}: {str(exc)[:160]}")
+            logger.warning("Shareholding %s failed: %s", row.symbol, exc)
+            if consecutive_failures >= 15:
+                aborted = True
+                logger.warning("Shareholding sync aborting after %d consecutive failures",
+                               consecutive_failures)
+                break
+        if idx % 50 == 0:
+            logger.info("Shareholding sync [%d/%d]: fetched=%d skipped=%d failed=%d",
+                        idx, len(universe), fetched, skipped, failed)
+
+    error = None
+    if aborted:
+        error = f"aborted after {consecutive_failures} consecutive failures"
+    elif failed and not fetched and not skipped:
+        error = "all symbols failed"
+    status = "FAILED" if error and not fetched else ("PARTIAL" if failed or aborted else "SUCCESS")
+    with engine.begin() as conn:
+        _log_run_end(conn, run_id, t0, status, rows_in=len(universe),
+                     rows_upserted=rows_upserted, rows_rejected=failed,
+                     error_message=error)
+        _refresh_shareholding_freshness(conn, error=error, extra={
+            "last_sync": {"run_date": today.isoformat(), "universe": len(universe),
+                          "fetched": fetched, "skipped_current": skipped,
+                          "failed": failed, "aborted": aborted,
+                          "target_quarter": target_quarter.isoformat()},
+        })
+    return {
+        "universe": len(universe), "fetched": fetched, "skipped_current": skipped,
+        "failed": failed, "rows_upserted": rows_upserted, "aborted": aborted,
+        "target_quarter": target_quarter.isoformat(),
+        "unknown_symbols": unknown, "error_samples": error_samples, "error": error,
+    }

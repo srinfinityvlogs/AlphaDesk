@@ -9,10 +9,11 @@ import {
   type SectorContextRow,
   type StockDetailPayload,
   type StockFinancialRow,
+  type ShareholdingRow,
   type StockPeerRow,
 } from "@/lib/stocks-server";
 import { SETUP_NAMES, setupTone, TURN_FLAG_LABEL, VERDICT_RULE, VERDICT_TONE, earningsVerdict } from "@/lib/stocks";
-import { cn, fmtDateIN, fmtInt, fmtIstStamp, fmtNum, fmtPct } from "@/lib/format";
+import { cn, fmtDateIN, fmtInt, fmtIstStamp, fmtNum, fmtPct, fmtPp } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Panel, PanelHeader } from "@/components/ui/Panel";
 import { Badge } from "@/components/ui/Badge";
@@ -561,6 +562,79 @@ function FinancialsTable({ rows, symbol }: { rows: StockFinancialRow[]; symbol: 
   );
 }
 
+
+function ShareholdingTable({ rows, symbol }: { rows: ShareholdingRow[]; symbol: string }) {
+  const latest = rows[0] ?? null;
+  const prev = rows[1] ?? null;
+  const chg = (k: keyof ShareholdingRow) =>
+    latest && prev && latest[k] !== null && prev[k] !== null
+      ? Number(latest[k]) - Number(prev[k])
+      : null;
+  return (
+    <Panel>
+      <PanelHeader
+        eyebrow="Shareholding pattern · quarterly"
+        title="Who owns this stock"
+        subtitle={
+          latest
+            ? `Latest quarter ${fmtDateIN(latest.period_end)} vs ${prev ? fmtDateIN(prev.period_end) : "—"} (change in percentage points). Screener aggregation of exchange filings; DII includes mutual funds, promoter pledge is not published by the source and stays blank.`
+            : `No shareholding pattern stored for ${symbol} yet — run alphadesk sync-shareholding on the engine machine.`
+        }
+      />
+      {latest && (
+        <>
+          <div className="grid grid-cols-2 gap-2.5 px-5 pb-4 sm:grid-cols-3 xl:grid-cols-6">
+            {(
+              [
+                ["Promoter", "promoter_pct"],
+                ["FII", "fii_pct"],
+                ["DII (incl. MF)", "dii_pct"],
+                ["Government", "government_pct"],
+                ["Public", "public_pct"],
+                ["Pledge", "pledge_pct"],
+              ] as Array<[string, keyof ShareholdingRow]>
+            ).map(([label, key]) => (
+              <StatTile
+                key={key}
+                label={label}
+                value={latest[key] !== null ? `${fmtNum(Number(latest[key]), 2)}%` : "—"}
+                sub={chg(key) !== null ? `${fmtPp(chg(key), 2)} QoQ` : "no prior quarter"}
+                tone={(chg(key) ?? 0) > 0 ? "pos" : (chg(key) ?? 0) < 0 ? "neg" : "neutral"}
+              />
+            ))}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left">
+              <thead>
+                <tr className="border-y border-line">
+                  <th className={TH}>Quarter</th>
+                  <th className={TH}>Promoter %</th>
+                  <th className={TH}>FII %</th>
+                  <th className={TH}>DII %</th>
+                  <th className={TH}>Govt %</th>
+                  <th className={TH}>Public %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.period_end} className="border-b border-line/60">
+                    <td className={TD}>{fmtDateIN(r.period_end)}</td>
+                    <td className={TD}>{fmtNum(r.promoter_pct, 2)}</td>
+                    <td className={TD}>{fmtNum(r.fii_pct, 2)}</td>
+                    <td className={TD}>{fmtNum(r.dii_pct, 2)}</td>
+                    <td className={TD}>{fmtNum(r.government_pct, 2)}</td>
+                    <td className={TD}>{fmtNum(r.public_pct, 2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </Panel>
+  );
+}
+
 function PeersTable({ peers, symbol }: { peers: StockPeerRow[]; symbol: string }) {
   return (
     <Panel>
@@ -803,6 +877,10 @@ function StockDetail({
 
       <div className="mb-5">
         <FinancialsTable rows={detail.financials} symbol={s.symbol} />
+      </div>
+
+      <div className="mb-5">
+        <ShareholdingTable rows={detail.shareholding} symbol={s.symbol} />
       </div>
 
       <div className="mb-5">

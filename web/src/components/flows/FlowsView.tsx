@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import dynamic from "next/dynamic";
-import { Building2, Landmark, ShieldAlert } from "lucide-react";
+import { Building2, Landmark, ShieldAlert, Users, Zap } from "lucide-react";
 import type { FlowsPayload } from "@/lib/flows-server";
-import type { CashPayload, FpiSectorPayload } from "@/lib/flows";
+import type { CashPayload, DealsPayload, FpiSectorPayload, ShareholdingScreensPayload } from "@/lib/flows";
 import { cn } from "@/lib/format";
 // Recharts-heavy panel loads as a separate chunk, out of First Load JS.
 const CashFlowsPanel = dynamic(
@@ -16,8 +16,10 @@ const CashFlowsPanel = dynamic(
   },
 );
 import { FpiSectorsPanel } from "./FpiSectorsPanel";
+import { DealsPanel } from "./DealsPanel";
+import { ShareholdingScreensPanel } from "./ShareholdingScreensPanel";
 
-export type FlowsTabKey = "cash" | "fpi";
+export type FlowsTabKey = "cash" | "fpi" | "deals" | "stocks";
 
 function TabLoading({ error, onRetry }: { error: string | null; onRetry: () => void }) {
   if (error) {
@@ -37,12 +39,14 @@ function TabLoading({ error, onRetry }: { error: string | null; onRetry: () => v
   return <div className="h-[420px] w-full animate-pulse rounded-xl bg-surface-muted/60" aria-hidden />;
 }
 
-const TABS_ORDER: FlowsTabKey[] = ["cash", "fpi"];
+const TABS_ORDER: FlowsTabKey[] = ["cash", "fpi", "deals", "stocks"];
 
 export function FlowsView({
   initialTab = "cash",
   cash: initialCash,
   fpi: initialFpi,
+  deals: initialDeals = null,
+  stocks: initialStocks = null,
   freshness,
   cashDays,
   fpiPeriods,
@@ -52,6 +56,8 @@ export function FlowsView({
    *  tab is fetched from /api/flows?part=… on first click. */
   cash: CashPayload | null;
   fpi: FpiSectorPayload | null;
+  deals?: DealsPayload | null;
+  stocks?: ShareholdingScreensPayload | null;
   freshness: FlowsPayload["freshness"];
   cashDays: number;
   fpiPeriods: number;
@@ -59,13 +65,17 @@ export function FlowsView({
   const [tab, setTab] = useState<FlowsTabKey>(initialTab);
   const [cash, setCash] = useState<CashPayload | null>(initialCash);
   const [fpi, setFpi] = useState<FpiSectorPayload | null>(initialFpi);
+  const [deals, setDeals] = useState<DealsPayload | null>(initialDeals);
+  const [stocks, setStocks] = useState<ShareholdingScreensPayload | null>(initialStocks);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     const needCash = tab === "cash" && cash === null;
     const needFpi = tab === "fpi" && fpi === null;
-    if (!needCash && !needFpi) return;
+    const needDeals = tab === "deals" && deals === null;
+    const needStocks = tab === "stocks" && stocks === null;
+    if (!needCash && !needFpi && !needDeals && !needStocks) return;
     const ctrl = new AbortController();
     setLoadError(null);
     fetch(`/api/flows?part=${tab}`, { signal: ctrl.signal })
@@ -73,18 +83,22 @@ export function FlowsView({
         const json = (await res.json()) as {
           cash?: CashPayload;
           fpi?: FpiSectorPayload;
+          deals?: DealsPayload;
+          stocks?: ShareholdingScreensPayload;
           error?: string;
         };
         if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
         if (needCash && json.cash) setCash(json.cash);
         if (needFpi && json.fpi) setFpi(json.fpi);
+        if (needDeals && json.deals) setDeals(json.deals);
+        if (needStocks && json.stocks) setStocks(json.stocks);
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
         setLoadError(err instanceof Error ? err.message : "Could not load this tab.");
       });
     return () => ctrl.abort();
-  }, [tab, cash, fpi, retryTick]);
+  }, [tab, cash, fpi, deals, stocks, retryTick]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabListRef = useRef<HTMLDivElement | null>(null);
 
@@ -111,8 +125,10 @@ export function FlowsView({
     revealTab(key);
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
-    if (key === "cash") url.searchParams.delete("tab");
-    else url.searchParams.set("tab", key);
+    url.searchParams.delete("tab");
+    url.searchParams.delete("view");
+    if (key === "fpi") url.searchParams.set("tab", key);
+    if (key === "deals" || key === "stocks") url.searchParams.set("view", key);
     // Period only applies to the NSDL FPI tab; drop it when switching away.
     if (key !== "fpi") url.searchParams.delete("period");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
@@ -155,6 +171,18 @@ export function FlowsView({
       hint: "Fortnightly FPI net investment and assets under custody by sector from NSDL, plus streaks, heatmap and an empirical backtest",
       icon: Building2,
       count: fpiPeriods > 0 ? `${fpiPeriods} fortnights` : undefined,
+    },
+    {
+      key: "deals",
+      label: "Bulk / block deals",
+      hint: "Client-level NSE bulk and block deal disclosures with buy/sell, quantity, price and value",
+      icon: Zap,
+    },
+    {
+      key: "stocks",
+      label: "Shareholding screens",
+      hint: "Quarter-on-quarter FII, DII and promoter holding changes by stock",
+      icon: Users,
     },
   ];
 
@@ -230,8 +258,20 @@ export function FlowsView({
           ) : (
             <TabLoading error={loadError} onRetry={() => setRetryTick((t) => t + 1)} />
           )
-        ) : fpi ? (
-          <FpiSectorsPanel fpi={fpi} freshness={freshness.fpi_sector_flows} />
+        ) : tab === "fpi" ? (
+          fpi ? (
+            <FpiSectorsPanel fpi={fpi} freshness={freshness.fpi_sector_flows} />
+          ) : (
+            <TabLoading error={loadError} onRetry={() => setRetryTick((t) => t + 1)} />
+          )
+        ) : tab === "deals" ? (
+          deals ? (
+            <DealsPanel deals={deals} />
+          ) : (
+            <TabLoading error={loadError} onRetry={() => setRetryTick((t) => t + 1)} />
+          )
+        ) : stocks ? (
+          <ShareholdingScreensPanel data={stocks} />
         ) : (
           <TabLoading error={loadError} onRetry={() => setRetryTick((t) => t + 1)} />
         )}

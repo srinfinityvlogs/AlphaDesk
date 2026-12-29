@@ -1034,6 +1034,16 @@ export interface SectorContextRow {
   declines: number | null;
 }
 
+export interface ShareholdingRow {
+  period_end: string;
+  promoter_pct: number | null;
+  fii_pct: number | null;
+  dii_pct: number | null;
+  government_pct: number | null;
+  public_pct: number | null;
+  pledge_pct: number | null;
+}
+
 export interface StockDetailPayload {
   snapshot: StockSnapshot;
   bars: StockOhlcBar[];
@@ -1042,6 +1052,7 @@ export interface StockDetailPayload {
   raw_close: number | null;
   adj_close: number | null;
   peers: StockPeerRow[];
+  shareholding: ShareholdingRow[];
   financials: StockFinancialRow[];
   financialsTotal: number;
   sector: SectorContextRow | null;
@@ -1060,7 +1071,7 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
 
   const sid = snapshot.stock_id;
 
-  const [barRows, peerRows, finRows, sectorRows] = await Promise.all([
+  const [barRows, peerRows, finRows, sectorRows, shpRows] = await Promise.all([
     query<StockOhlcBar>(
       `
       WITH latest AS (SELECT MAX(trade_date) AS d FROM daily_prices WHERE stock_id = $1)
@@ -1164,6 +1175,19 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
           [snapshot.sector_id],
         )
       : Promise.resolve([]),
+    query<ShareholdingRow>(
+      `
+      SELECT period_end::text AS period_end,
+             promoter_pct::float8 AS promoter_pct, fii_pct::float8 AS fii_pct,
+             dii_pct::float8 AS dii_pct, government_pct::float8 AS government_pct,
+             public_pct::float8 AS public_pct, pledge_pct::float8 AS pledge_pct
+      FROM shareholding_quarterly
+      WHERE stock_id = $1
+      ORDER BY period_end DESC
+      LIMIT 12
+      `,
+      [sid],
+    ).catch(() => [] as ShareholdingRow[]),
   ]);
 
   // Preferred basis per quarter (CONSOLIDATED first, already ordered)
@@ -1225,6 +1249,15 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
       opm_pct: numOrNull(p.opm_pct),
       sales_yoy_pct: numOrNull(p.sales_yoy_pct),
       profit_yoy_pct: numOrNull(p.profit_yoy_pct),
+    })),
+    shareholding: shpRows.map((r) => ({
+      period_end: String(r.period_end),
+      promoter_pct: numOrNull(r.promoter_pct),
+      fii_pct: numOrNull(r.fii_pct),
+      dii_pct: numOrNull(r.dii_pct),
+      government_pct: numOrNull(r.government_pct),
+      public_pct: numOrNull(r.public_pct),
+      pledge_pct: numOrNull(r.pledge_pct),
     })),
     financials,
     financialsTotal: seenPeriods.size,

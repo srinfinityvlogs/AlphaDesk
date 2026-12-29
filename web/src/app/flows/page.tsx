@@ -1,5 +1,5 @@
 import { configuredDbStatus } from "@/lib/db";
-import { getFlowsPayload } from "@/lib/flows-server";
+import { getDealsPayload, getFlowsPayload, getShareholdingScreensPayload } from "@/lib/flows-server";
 import { fmtDateIN, fmtIstStamp } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
@@ -18,13 +18,14 @@ function one(v: string | string[] | undefined): string | undefined {
   return v;
 }
 
-function resolveTab(raw: string | undefined): FlowsTabKey {
-  return raw === "fpi" ? "fpi" : "cash";
+function resolveTab(tab: string | undefined, view: string | undefined): FlowsTabKey {
+  if (view === "deals" || view === "stocks") return view;
+  return tab === "fpi" ? "fpi" : "cash";
 }
 
 export default async function FlowsPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const initialTab = resolveTab(one(sp.tab));
+  const initialTab = resolveTab(one(sp.tab), one(sp.view));
   const period = one(sp.period) ?? null;
   const db = configuredDbStatus();
 
@@ -42,8 +43,12 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
   }
 
   let payload;
+  let deals = null;
+  let stocks = null;
   try {
     payload = await getFlowsPayload(initialTab === "fpi" ? period : null);
+    if (initialTab === "deals") deals = await getDealsPayload();
+    if (initialTab === "stocks") stocks = await getShareholdingScreensPayload();
   } catch (err) {
     const message = err instanceof Error ? err.message : "Flows query failed";
     return (
@@ -128,6 +133,8 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
         initialTab={initialTab}
         cash={initialTab === "cash" ? payload.cash : null}
         fpi={initialTab === "fpi" ? payload.fpi : null}
+        deals={deals}
+        stocks={stocks}
         freshness={payload.freshness}
         cashDays={primaryCash?.days.length ?? 0}
         fpiPeriods={payload.fpi.periods.length}

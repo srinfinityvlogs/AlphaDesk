@@ -2,6 +2,12 @@
 
 All notable changes to the Personal Indian Equity Market Intelligence Platform are recorded here.
 
+## [Unreleased] — Wave B1: Bulk/Block Deals + Shareholding Patterns
+
+- Engine: new tables `bulk_block_deals` and `shareholding_quarterly` (additive via `init_schema`), sources `NSE_BULK_BLOCK_DEALS` + `SCREENER_SHAREHOLDING` (registry 27), freshness keys `bulk_block_deals` + `shareholding`.
+- CLI: `alphadesk sync-deals [--days N | --from --to]` (NSE historical CSV range download, latest-day archive fallback; % of equity not published, stored NULL) and `alphadesk sync-shareholding [--limit N | --symbols …]` (Screener quarterly promoter/FII/DII/government/public %, resumable, 1s spacing; MF split and pledge not published by source, stored NULL). Both revalidate the web cache.
+- Web: `/flows?view=deals` (search/side/type filters, 50-row initial render + show-more) and `/flows?view=stocks` (FII buying/selling, DII buying, promoter buying QoQ screens); stock detail gains a shareholding panel (latest + QoQ pp change + 12-quarter table).
+
 ## [0.10.0] — 2026-12-29 (Phase 9: Sector & Index Depth — 7/15/30-Session Rotation, 7-Year P/E Bands, Detail Pages, Three-Session Shift & Expanded Fundamentals)
 
 Additive over Phase 8. One new table (`index_valuation_history`), one new freshness key (`index_valuations`), one new API route (`/api/sectors/shift`), two new page routes (`/sectors?name=…`, `/indices/<slug>`). No existing table, job, page or API was changed incompatibly.
