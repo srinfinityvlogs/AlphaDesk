@@ -1,6 +1,5 @@
 import Link from "next/link";
 import {
-  AlertTriangle,
   ArrowRight,
   BookOpen,
   DatabaseBackup,
@@ -9,14 +8,19 @@ import {
 import { getDataHealthPayload } from "@/lib/queries";
 import { getReportArchive } from "@/lib/reports-server";
 import { fmtReportDate, reportStatusMeta } from "@/lib/reports";
-import { cn, fmtDateIN, fmtDateTimeIST, fmtIstStamp, fmtNum, fmtPct } from "@/lib/format";
-import { runStatusMeta, type BadgeTone } from "@/lib/ui";
+import { cn, fmtDateIN, fmtDateTimeIST, fmtIstStamp, fmtNum } from "@/lib/format";
+import { type BadgeTone } from "@/lib/ui";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Panel, PanelHeader } from "@/components/ui/Panel";
 import { Badge } from "@/components/ui/Badge";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
 import { StatTile } from "@/components/ui/StatTile";
 import { Callout, DbDisconnected, EmptyState } from "@/components/ui/StateViews";
+import {
+  AnomaliesLazyTable,
+  ExceptionsLazyTable,
+  RunsLazyTable,
+} from "@/components/data-health/DataHealthTables";
 
 export const dynamic = "force-dynamic";
 
@@ -35,14 +39,6 @@ function detailList(details: Record<string, unknown> | null, key: string): strin
 function detailString(details: Record<string, unknown> | null, key: string): string | null {
   const v = details?.[key];
   return v === null || v === undefined ? null : String(v);
-}
-
-function fmtDuration(ms: number | null): string {
-  if (ms === null || ms === undefined) return "—";
-  if (ms < 1000) return `${ms} ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)} s`;
-  return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
 
 /* --------------------------------------------------------------------------------------- */
@@ -105,70 +101,12 @@ function asRecord<T>(value: unknown): T | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as T) : null;
 }
 
-interface AnomalyTableRow {
-  action_id: number;
-  symbol: string;
-  company_name: string;
-  ex_date: string;
-  action_type: string;
-  observed_jump_pct: number | null;
-  notes: string | null;
-}
-
-function AnomalyTable({ rows, compact = false }: { rows: AnomalyTableRow[]; compact?: boolean }) {
-  return (
-    <table className="w-full border-collapse">
-      <thead className="sticky top-0 z-10 bg-surface">
-        <tr className="border-b border-line">
-          <th className={TH}>Ex-date</th>
-          <th className={TH}>Symbol</th>
-          {!compact && <th className={TH}>Flag</th>}
-          <th className={cn(TH, "text-right")}>Observed 1D jump</th>
-          <th className={TH}>Notes</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((a) => (
-          <tr key={a.action_id} className="border-b border-line/70 last:border-0">
-            <td className={TD}>{fmtDateIN(a.ex_date)}</td>
-            <td className="whitespace-nowrap px-3 py-2">
-              <div className="text-[12px] font-semibold tabular-nums text-ink">{a.symbol}</div>
-              <div className="max-w-[180px] truncate text-[10px] text-subtle" title={a.company_name}>
-                {a.company_name}
-              </div>
-            </td>
-            {!compact && (
-              <td className="px-3 py-2">
-                <Badge tone="warn">
-                  {a.action_type === "ANOMALY_REVIEW" ? "Unverified jump" : a.action_type}
-                </Badge>
-              </td>
-            )}
-            <td
-              className={cn(
-                TD,
-                "text-right font-semibold",
-                (a.observed_jump_pct ?? 0) < 0 ? "text-neg" : "text-pos",
-              )}
-            >
-              {a.observed_jump_pct !== null ? fmtPct(a.observed_jump_pct, 1) : "—"}
-            </td>
-            <td className="min-w-[240px] whitespace-normal px-3 py-2 text-[11px] leading-snug text-muted">
-              {a.notes ?? "—"}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
 export default async function DataHealthPage() {
   const [payload, reportArchive] = await Promise.all([
-    getDataHealthPayload(),
+    getDataHealthPayload({ includeDetailTables: false }),
     getReportArchive().catch(() => null),
   ]);
-  const { db, freshness, runs, anomalies, anomalyCounts, stats, exceptions } = payload;
+  const { db, freshness, anomalyCounts, stats, summary } = payload;
 
   if (!db.connected) {
     return (
@@ -185,11 +123,9 @@ export default async function DataHealthPage() {
 
   const currentCount = freshness.filter((f) => f.status.toLowerCase() === "current").length;
   const otherStatusCount = freshness.length - currentCount;
-  const failedRuns = runs.filter((r) => r.status === "FAILED" || r.status === "PARTIAL").length;
-  const isMainboard = (a: (typeof anomalies)[number]) =>
-    a.is_active && !a.is_etf_or_reit && ["EQ", "BE", "BZ"].includes(a.series);
-  const activeAnomalies = anomalies.filter(isMainboard);
-  const inactiveAnomalies = anomalies.filter((a) => !isMainboard(a));
+  const failedRuns = summary.failedRuns;
+  const exceptionsShown = summary.exceptionsShown;
+  const runsListed = summary.runsListed;
   const sizeMb = stats?.db_size_mb ?? null;
   const limitMb = stats?.neon_free_limit_mb ?? 1024;
   const sizePct = sizeMb !== null ? (sizeMb / limitMb) * 100 : 0;
@@ -233,9 +169,9 @@ export default async function DataHealthPage() {
           <>
             <FreshnessBadge status={freshness.find((f) => f.dataset_key === "daily_prices")?.status} />
             <span className="text-[11px] text-subtle">
-              {exceptions.length === 0
+              {exceptionsShown === 0
                 ? "No exception runs"
-                : `${exceptions.length} run${exceptions.length === 1 ? "" : "s"} with exceptions`}
+                : `${exceptionsShown} run${exceptionsShown === 1 ? "" : "s"} with exceptions`}
             </span>
           </>
         }
@@ -263,7 +199,7 @@ export default async function DataHealthPage() {
           label="Failed / partial runs (last 50)"
           value={fmtNum(failedRuns, 0)}
           tone={failedRuns > 0 ? "neg" : "pos"}
-          sub={`${runs.length} most recent ingestion runs listed below.`}
+          sub={`${runsListed} most recent ingestion runs listed below.`}
         />
         <StatTile
           label="Database size"
@@ -1158,9 +1094,9 @@ export default async function DataHealthPage() {
           title="Runs that need attention"
           subtitle="Every run whose status is not success, already-present or skipped-holiday. A Bhavcopy 404 is recorded as MISSING_SOURCE and never auto-marks the calendar as a holiday."
           right={
-            exceptions.length > 0 ? (
+            exceptionsShown > 0 ? (
               <Badge tone="warn" dot>
-                {exceptions.length} exception{exceptions.length === 1 ? "" : "s"}
+                {exceptionsShown} exception{exceptionsShown === 1 ? "" : "s"}
               </Badge>
             ) : (
               <Badge tone="pos" dot>
@@ -1169,62 +1105,12 @@ export default async function DataHealthPage() {
             )
           }
         />
-        {exceptions.length === 0 ? (
+        {exceptionsShown === 0 ? (
           <div className="px-5 py-6 text-xs text-muted">
             No failed, partial or missing-source runs are recorded.
           </div>
         ) : (
-          <div className="thin-scroll overflow-x-auto px-5 py-2">
-            <table className="w-full border-collapse">
-              <thead>
-                <tr className="border-b border-line">
-                  <th className={TH}>Started (IST)</th>
-                  <th className={TH}>Job</th>
-                  <th className={TH}>Target</th>
-                  <th className={TH}>Status</th>
-                  <th className={cn(TH, "text-right")}>Rows</th>
-                  <th className={TH}>Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                {exceptions.map((r) => {
-                  const meta = runStatusMeta(r.status);
-                  return (
-                    <tr key={r.run_id} className="border-b border-line/70 last:border-0">
-                      <td className={cn(TD, "text-[11px]")}>{fmtIstStamp(r.started_at)}</td>
-                      <td className={cn(TD, "font-mono text-[11px]")}>{r.job_name}</td>
-                      <td className={TD}>{r.target_date ? fmtDateIN(r.target_date) : "—"}</td>
-                      <td className="px-3 py-2">
-                        <Badge tone={meta.tone} dot>
-                          {meta.label}
-                        </Badge>
-                      </td>
-                      <td className={cn(TD, "text-right")}>{fmtNum(r.rows_upserted, 0)}</td>
-                      <td className="min-w-[220px] max-w-[520px] whitespace-normal px-3 py-2 text-[11px] leading-snug text-muted">
-                        {!r.error_message ? (
-                          "—"
-                        ) : r.error_message.length > 240 ? (
-                          <details className="group">
-                            <summary className="focus-ring cursor-pointer list-none rounded">
-                              <span className="line-clamp-2 break-words">{r.error_message.slice(0, 240)}…</span>
-                              <span className="mt-1 inline-block text-[10.5px] font-medium text-brand group-open:hidden">
-                                Show full message
-                              </span>
-                            </summary>
-                            <pre className="mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface-muted px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-ink">
-                              {r.error_message}
-                            </pre>
-                          </details>
-                        ) : (
-                          <span className="break-words">{r.error_message}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <ExceptionsLazyTable count={exceptionsShown} />
         )}
         <div className="px-5 pb-4">
           <Callout tone="info" title="Verified one-off exchange calendar changes">
@@ -1251,60 +1137,13 @@ export default async function DataHealthPage() {
             </Badge>
           }
         />
-        {anomalyCounts.active === 0 ? (
+        {anomalyCounts.total === 0 ? (
           <div className="px-5 py-6 text-xs text-muted">
             No unverified anomalies on active mainboard scrips. Verified splits and bonuses from NSE
             corporate actions resolve matching jumps automatically.
           </div>
         ) : (
-          <>
-            <div className="thin-scroll max-h-[420px] overflow-auto px-5 py-2">
-              <AnomalyTable rows={activeAnomalies} />
-            </div>
-            {anomalyCounts.active > activeAnomalies.length && (
-              <div className="border-t border-line px-5 py-2.5 text-[11px] text-muted">
-                Showing the {activeAnomalies.length} most recent of {fmtNum(anomalyCounts.active, 0)} unverified
-                anomalies on active mainboard scrips.
-              </div>
-            )}
-            <div className="flex items-start gap-2 border-t border-line px-5 py-3 text-[11px] leading-relaxed text-muted">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden />
-              <span>
-                Common causes: demergers, schemes of arrangement, capital reductions or mergers
-                where the exchange price series has a genuine one-day discontinuity. If a verified
-                split/bonus circular is synced later, the matching row is removed from this list
-                automatically. The active universe only includes series EQ / BE / BZ scrips that are
-                still trading and not ETFs or REITs, so these rows can affect breadth and indicators.
-              </span>
-            </div>
-          </>
-        )}
-
-        {anomalyCounts.inactive > 0 && (
-          <details className="group border-t border-line px-5 py-3">
-            <summary className="focus-ring cursor-pointer list-none text-[11.5px] font-medium text-muted transition-colors hover:text-ink">
-              <span className="mr-1.5 inline-block text-subtle transition-transform group-open:rotate-90">
-                ▸
-              </span>
-              Show {anomalyCounts.inactive} flagged row{anomalyCounts.inactive === 1 ? "" : "s"} on
-              inactive scrips outside the active universe (rights entitlements, suspended or
-              delisted symbols)
-            </summary>
-            <p className="mt-2 text-[11px] leading-relaxed text-muted">
-              These symbols are kept in the price store and flagged for integrity, but they are
-              excluded from breadth, indicators and the regime because they are not active
-              mainboard stocks. Rights-entitlement symbols (e.g. <code>SYMBOL-RE</code>) routinely
-              lapse or settle at large one-day discounts.
-            </p>
-            <div className="thin-scroll mt-2 max-h-[360px] overflow-auto">
-              <AnomalyTable rows={inactiveAnomalies} compact />
-            </div>
-            {anomalyCounts.inactive > inactiveAnomalies.length && (
-              <p className="mt-2 text-[11px] text-muted">
-                Showing the {inactiveAnomalies.length} most recent of {fmtNum(anomalyCounts.inactive, 0)} flagged rows.
-              </p>
-            )}
-          </details>
+          <AnomaliesLazyTable counts={anomalyCounts} />
         )}
       </Panel>
 
@@ -1315,55 +1154,11 @@ export default async function DataHealthPage() {
           title="Last 50 ingestion runs"
           subtitle="Every collector and recompute job writes one row here with row counts, duration and errors."
         />
-        <div className="thin-scroll overflow-x-auto px-5 py-2">
-          {runs.length === 0 ? (
-            <EmptyState title="No runs recorded" message="Run `alphadesk daily` or `alphadesk backfill` to populate the audit log." />
-          ) : (
-            <table className="w-full border-collapse">
-              <thead>
-                <tr className="border-b border-line">
-                  <th className={TH}>Started (IST)</th>
-                  <th className={TH}>Job</th>
-                  <th className={TH}>Target</th>
-                  <th className={TH}>Source</th>
-                  <th className={TH}>Status</th>
-                  <th className={cn(TH, "text-right")}>Rows in</th>
-                  <th className={cn(TH, "text-right")}>Upserted</th>
-                  <th className={cn(TH, "text-right")}>Rejected</th>
-                  <th className={cn(TH, "text-right")}>Duration</th>
-                  <th className={TH}>Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                {runs.map((r) => {
-                  const meta = runStatusMeta(r.status);
-                  return (
-                    <tr key={r.run_id} className="border-b border-line/70 last:border-0">
-                      <td className={cn(TD, "text-[11px]")}>{fmtIstStamp(r.started_at)}</td>
-                      <td className={cn(TD, "font-mono text-[11px]")}>{r.job_name}</td>
-                      <td className={TD}>{r.target_date ? fmtDateIN(r.target_date) : "—"}</td>
-                      <td className="max-w-[170px] truncate px-3 py-2 text-[11px] text-muted" title={r.source_name ?? undefined}>
-                        {r.source_name ?? "—"}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge tone={meta.tone} dot>
-                          {meta.label}
-                        </Badge>
-                      </td>
-                      <td className={cn(TD, "text-right")}>{fmtNum(r.rows_in, 0)}</td>
-                      <td className={cn(TD, "text-right")}>{fmtNum(r.rows_upserted, 0)}</td>
-                      <td className={cn(TD, "text-right")}>{fmtNum(r.rows_rejected, 0)}</td>
-                      <td className={cn(TD, "text-right")}>{fmtDuration(r.duration_ms)}</td>
-                      <td className="max-w-[220px] truncate px-3 py-2 text-[11px] text-muted" title={r.error_message ?? undefined}>
-                        {r.error_message ?? "—"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+        {runsListed === 0 ? (
+          <EmptyState title="No runs recorded" message="Run `alphadesk daily` or `alphadesk backfill` to populate the audit log." />
+        ) : (
+          <RunsLazyTable count={runsListed} />
+        )}
       </Panel>
     </>
   );

@@ -585,29 +585,36 @@ function anomalyQuery(active: boolean, limit: number) {
   `);
 }
 
-export async function getDataHealthPayload() {
-  const db = configuredDbStatus();
-  const emptyCounts = { total: 0, active: 0, inactive: 0 };
-  if (!db.connected) {
-    return { db, freshness: [], runs: [], anomalies: [], anomalyCounts: emptyCounts, stats: null, exceptions: [] };
-  }
+export interface DataHealthRunRow {
+  run_id: number;
+  job_name: string;
+  target_date: string | null;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  rows_in: number;
+  rows_upserted: number;
+  rows_rejected: number;
+  duration_ms: number | null;
+  error_message: string | null;
+  source_name: string | null;
+}
 
-  const data = await Promise.all([
-    getFreshnessMap().then((m) => Object.values(m)),
-    query<{
-      run_id: number;
-      job_name: string;
-      target_date: string | null;
-      started_at: string;
-      finished_at: string | null;
-      status: string;
-      rows_in: number;
-      rows_upserted: number;
-      rows_rejected: number;
-      duration_ms: number | null;
-      error_message: string | null;
-      source_name: string | null;
-    }>(`
+export interface DataHealthExceptionRow {
+  run_id: number;
+  job_name: string;
+  target_date: string | null;
+  started_at: string;
+  status: string;
+  rows_in: number;
+  rows_upserted: number;
+  error_message: string | null;
+  source_name: string | null;
+}
+
+/** Last 50 ingestion runs (detail table, lazy-loaded by the Data Health page). */
+export function getDataHealthRuns() {
+  return query<DataHealthRunRow>(`
       SELECT r.run_id, r.job_name, r.target_date::text AS target_date,
              to_char(r.started_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS') AS started_at,
              to_char(r.finished_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS') AS finished_at,
@@ -617,22 +624,12 @@ export async function getDataHealthPayload() {
       LEFT JOIN data_sources s ON s.source_id = r.source_id
       ORDER BY r.started_at DESC, r.run_id DESC
       LIMIT 50
-    `),
-    // Anomalies: exact counts via window function, but only the most recent
-    // rows are rendered (500 full rows dominated this page's HTML).
-    anomalyQuery(true, 100),
-    anomalyQuery(false, 50),
-    query<{
-      run_id: number;
-      job_name: string;
-      target_date: string | null;
-      started_at: string;
-      status: string;
-      rows_in: number;
-      rows_upserted: number;
-      error_message: string | null;
-      source_name: string | null;
-    }>(`
+    `);
+}
+
+/** Runs needing attention (detail table, lazy-loaded by the Data Health page). */
+export function getDataHealthExceptions() {
+  return query<DataHealthExceptionRow>(`
       SELECT r.run_id, r.job_name, r.target_date::text AS target_date,
              to_char(r.started_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS') AS started_at,
              r.status, r.rows_in, r.rows_upserted,
@@ -645,7 +642,90 @@ export async function getDataHealthPayload() {
       WHERE r.status NOT IN ('SUCCESS', 'ALREADY_PRESENT', 'SKIPPED_HOLIDAY')
       ORDER BY r.started_at DESC, r.run_id DESC
       LIMIT 50
+    `);
+}
+
+/**
+ * Anomaly detail rows (lazy-loaded): exact counts via window function, but
+ * only the most recent rows are rendered (500 full rows dominated page HTML).
+ */
+export async function getDataHealthAnomalies() {
+  const [activeRows, inactiveRows] = await Promise.all([
+    anomalyQuery(true, 100),
+    anomalyQuery(false, 50),
+  ]);
+  const active = Number(activeRows[0]?.total_count ?? 0);
+  const inactive = Number(inactiveRows[0]?.total_count ?? 0);
+  return {
+    activeRows: activeRows.map(({ total_count: _t, ...row }) => row),
+    inactiveRows: inactiveRows.map(({ total_count: _t, ...row }) => row),
+    counts: { total: active + inactive, active, inactive },
+  };
+}
+
+/**
+ * Counts the Data Health summary strip / panel badges need, without shipping
+ * the detail tables in the initial HTML (they lazy-load via /api/data-health).
+ * `exceptionsShown` preserves the previous badge semantics (rows listed, ≤50).
+ */
+async function getDataHealthSummaryCounts() {
+  const [anomalyRows, runRows] = await Promise.all([
+    query<{ active: string; inactive: string }>(`
+      SELECT
+        COUNT(*) FILTER (WHERE ${ANOMALY_ACTIVE_SQL})::text AS active,
+        COUNT(*) FILTER (WHERE NOT (${ANOMALY_ACTIVE_SQL}))::text AS inactive
+      FROM corporate_actions c
+      JOIN stocks s ON s.stock_id = c.stock_id
+      WHERE c.verified = false
     `),
+    query<{ exceptions: string; failed_recent: string; runs_listed: string }>(`
+      SELECT
+        (SELECT COUNT(*) FROM ingestion_runs
+          WHERE status NOT IN ('SUCCESS', 'ALREADY_PRESENT', 'SKIPPED_HOLIDAY'))::text AS exceptions,
+        COUNT(*) FILTER (WHERE status IN ('FAILED', 'PARTIAL'))::text AS failed_recent,
+        COUNT(*)::text AS runs_listed
+      FROM (SELECT status FROM ingestion_runs ORDER BY started_at DESC, run_id DESC LIMIT 50) recent
+    `),
+  ]);
+  const active = Number(anomalyRows[0]?.active ?? 0);
+  const inactive = Number(anomalyRows[0]?.inactive ?? 0);
+  const exceptionsTotal = Number(runRows[0]?.exceptions ?? 0);
+  return {
+    anomalyCounts: { total: active + inactive, active, inactive },
+    exceptionsShown: Math.min(exceptionsTotal, 50),
+    failedRuns: Number(runRows[0]?.failed_recent ?? 0),
+    runsListed: Number(runRows[0]?.runs_listed ?? 0),
+  };
+}
+
+export async function getDataHealthPayload(opts?: { includeDetailTables?: boolean }) {
+  const includeDetailTables = opts?.includeDetailTables ?? true;
+  const db = configuredDbStatus();
+  const emptyCounts = { total: 0, active: 0, inactive: 0 };
+  const emptySummary = {
+    anomalyCounts: emptyCounts,
+    exceptionsShown: 0,
+    failedRuns: 0,
+    runsListed: 0,
+  };
+  if (!db.connected) {
+    return {
+      db, freshness: [], runs: [], anomalies: [], anomalyCounts: emptyCounts,
+      stats: null, exceptions: [], summary: emptySummary,
+    };
+  }
+
+  const data = await Promise.all([
+    getFreshnessMap().then((m) => Object.values(m)),
+    includeDetailTables ? getDataHealthRuns() : Promise.resolve([] as DataHealthRunRow[]),
+    includeDetailTables
+      ? getDataHealthAnomalies()
+      : Promise.resolve({
+          activeRows: [] as DataHealthAnomalyRow[],
+          inactiveRows: [] as DataHealthAnomalyRow[],
+          counts: emptyCounts,
+        }),
+    includeDetailTables ? getDataHealthExceptions() : Promise.resolve([] as DataHealthExceptionRow[]),
     getDataHealthTableStats(),
     // Personal counts stay live (never cached), combined into one query.
     // Phase 8 optional tables: to_regclass guards keep this working before
@@ -659,6 +739,7 @@ export async function getDataHealthPayload() {
         CASE WHEN to_regclass('public.intraday_breadth_snapshots') IS NULL THEN NULL
              ELSE (SELECT COUNT(*) FROM intraday_breadth_snapshots)::text END AS intraday
     `),
+    includeDetailTables ? Promise.resolve(null) : getDataHealthSummaryCounts(),
   ]).then(
     (v) => ({ ok: true as const, v }),
     (err: unknown) => ({ ok: false as const, err: err instanceof Error ? err : new Error(String(err)) }),
@@ -672,14 +753,18 @@ export async function getDataHealthPayload() {
       anomalyCounts: emptyCounts,
       stats: null,
       exceptions: [],
+      summary: emptySummary,
     };
   }
-  const [freshness, runs, activeAnomalies, inactiveAnomalies, exceptions, tableStats, personalRows] = data.v;
+  const [freshness, runs, anomalyDetail, exceptions, tableStats, personalRows, summaryCounts] = data.v;
 
-  const activeCount = Number(activeAnomalies[0]?.total_count ?? 0);
-  const inactiveCount = Number(inactiveAnomalies[0]?.total_count ?? 0);
-  const anomalies = [...activeAnomalies, ...inactiveAnomalies].map(({ total_count: _t, ...row }) => row);
-  const anomalyCounts = { total: activeCount + inactiveCount, active: activeCount, inactive: inactiveCount };
+  const anomalies = [...anomalyDetail.activeRows, ...anomalyDetail.inactiveRows];
+  const summary = summaryCounts ?? {
+    anomalyCounts: anomalyDetail.counts,
+    exceptionsShown: exceptions.length,
+    failedRuns: runs.filter((r) => r.status === "FAILED" || r.status === "PARTIAL").length,
+    runsListed: runs.length,
+  };
 
   const personal = personalRows[0];
   const stats = {
@@ -692,7 +777,10 @@ export async function getDataHealthPayload() {
     neon_free_limit_mb: 1024,
   };
 
-  return { db, freshness, runs, anomalies, anomalyCounts, stats, exceptions };
+  return {
+    db, freshness, runs, anomalies,
+    anomalyCounts: summary.anomalyCounts, stats, exceptions, summary,
+  };
 }
 
 // ============================================================================
