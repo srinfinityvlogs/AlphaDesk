@@ -71,6 +71,7 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
   }
 
   const latest = payload.quarters[0] ?? null;
+  const { freshness: _freshness, computedAt: _computedAt, ...viewPayload } = payload;
   const freshFr = payload.freshness.financial_results;
   const freshEv = payload.freshness.corporate_events;
 
@@ -117,7 +118,7 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
           </>
         }
       />
-      <EarningsView payload={payload} />
+      <EarningsView payload={viewPayload} />
     </>
   );
 }

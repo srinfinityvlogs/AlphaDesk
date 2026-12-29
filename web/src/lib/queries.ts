@@ -505,10 +505,91 @@ async function getDashboardSectorMoversImpl(): Promise<
   return rows;
 }
 
+/**
+ * Full-table row counts + DB size for Data Health. These are shared,
+ * non-personal numbers that only move on ingest, so they are cached;
+ * personal counts (watchlists/journal/presets) are read live below.
+ */
+async function getDataHealthTableStatsImpl() {
+  const [statsRows, sizeRows] = await Promise.all([
+    query<Record<string, string>>(`
+      SELECT
+        (SELECT COUNT(*) FROM stocks)::text AS stocks,
+        (SELECT COUNT(*) FROM daily_prices)::text AS daily_prices,
+        (SELECT COUNT(*) FROM index_daily)::text AS index_daily,
+        (SELECT COUNT(*) FROM stock_indicators_daily)::text AS stock_indicators_daily,
+        (SELECT COUNT(*) FROM market_breadth_daily)::text AS market_breadth_daily,
+        (SELECT COUNT(*) FROM sector_metrics_daily)::text AS sector_metrics_daily,
+        (SELECT COUNT(*) FROM index_rrg_daily)::text AS index_rrg_daily,
+        (SELECT COUNT(*) FROM financial_results)::text AS financial_results,
+        (SELECT COUNT(*) FROM corporate_events)::text AS corporate_events,
+        (SELECT COUNT(*) FROM sector_fundamentals_quarterly)::text AS sector_fundamentals_quarterly,
+        (SELECT COUNT(*) FROM institutional_flows_daily)::text AS institutional_flows_daily,
+        (SELECT COUNT(*) FROM fpi_sector_flows)::text AS fpi_sector_flows,
+        (SELECT COUNT(*) FROM fpi_sector_backtest)::text AS fpi_sector_backtest
+    `),
+    query<{ db_bytes: string }>(`SELECT pg_database_size(current_database())::text AS db_bytes`).catch(() => []),
+  ]);
+  const row = statsRows[0] ?? {};
+  const n = (k: string) => Number(row[k] ?? 0);
+  const counts = {
+    stocks: n("stocks"),
+    daily_prices: n("daily_prices"),
+    index_daily: n("index_daily"),
+    stock_indicators_daily: n("stock_indicators_daily"),
+    market_breadth_daily: n("market_breadth_daily"),
+    sector_metrics_daily: n("sector_metrics_daily"),
+    index_rrg_daily: n("index_rrg_daily"),
+    financial_results: n("financial_results"),
+    corporate_events: n("corporate_events"),
+    sector_fundamentals_quarterly: n("sector_fundamentals_quarterly"),
+    institutional_flows_daily: n("institutional_flows_daily"),
+    fpi_sector_flows: n("fpi_sector_flows"),
+    fpi_sector_backtest: n("fpi_sector_backtest"),
+  };
+  const dbBytes = sizeRows[0]?.db_bytes ? Number(sizeRows[0].db_bytes) : null;
+  return {
+    counts,
+    db_size_mb: dbBytes !== null ? Number((dbBytes / (1024 * 1024)).toFixed(1)) : null,
+  };
+}
+const getDataHealthTableStats = cachedRead("getDataHealthTableStats", 300, getDataHealthTableStatsImpl);
+
+export interface DataHealthAnomalyRow {
+  action_id: number;
+  symbol: string;
+  company_name: string;
+  ex_date: string;
+  action_type: string;
+  observed_jump_pct: number | null;
+  notes: string | null;
+  is_active: boolean;
+  series: string;
+  is_etf_or_reit: boolean;
+}
+
+const ANOMALY_ACTIVE_SQL = `s.is_active AND NOT s.is_etf_or_reit AND s.series IN ('EQ', 'BE', 'BZ')`;
+
+function anomalyQuery(active: boolean, limit: number) {
+  return query<DataHealthAnomalyRow & { total_count: string }>(`
+    SELECT c.action_id, s.symbol, s.company_name, c.ex_date::text AS ex_date,
+           c.action_type, c.observed_jump_pct::float8 AS observed_jump_pct,
+           left(c.notes, 300) AS notes,
+           s.is_active, s.series, s.is_etf_or_reit,
+           COUNT(*) OVER ()::text AS total_count
+    FROM corporate_actions c
+    JOIN stocks s ON s.stock_id = c.stock_id
+    WHERE c.verified = false AND ${active ? ANOMALY_ACTIVE_SQL : `NOT (${ANOMALY_ACTIVE_SQL})`}
+    ORDER BY c.ex_date DESC, s.symbol ASC
+    LIMIT ${limit}
+  `);
+}
+
 export async function getDataHealthPayload() {
   const db = configuredDbStatus();
+  const emptyCounts = { total: 0, active: 0, inactive: 0 };
   if (!db.connected) {
-    return { db, freshness: [], runs: [], anomalies: [], stats: null, exceptions: [] };
+    return { db, freshness: [], runs: [], anomalies: [], anomalyCounts: emptyCounts, stats: null, exceptions: [] };
   }
 
   const data = await Promise.all([
@@ -531,34 +612,16 @@ export async function getDataHealthPayload() {
              to_char(r.started_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS') AS started_at,
              to_char(r.finished_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS') AS finished_at,
              r.status, r.rows_in, r.rows_upserted, r.rows_rejected,
-             r.duration_ms, r.error_message, s.name AS source_name
+             r.duration_ms, left(r.error_message, 300) AS error_message, s.name AS source_name
       FROM ingestion_runs r
       LEFT JOIN data_sources s ON s.source_id = r.source_id
       ORDER BY r.started_at DESC, r.run_id DESC
       LIMIT 50
     `),
-    query<{
-      action_id: number;
-      symbol: string;
-      company_name: string;
-      ex_date: string;
-      action_type: string;
-      observed_jump_pct: number | null;
-      notes: string | null;
-      verified: boolean;
-      is_active: boolean;
-      series: string;
-      is_etf_or_reit: boolean;
-    }>(`
-      SELECT c.action_id, s.symbol, s.company_name, c.ex_date::text AS ex_date,
-             c.action_type, c.observed_jump_pct, c.notes, c.verified,
-             s.is_active, s.series, s.is_etf_or_reit
-      FROM corporate_actions c
-      JOIN stocks s ON s.stock_id = c.stock_id
-      WHERE c.verified = false
-      ORDER BY c.ex_date DESC, s.symbol ASC
-      LIMIT 500
-    `),
+    // Anomalies: exact counts via window function, but only the most recent
+    // rows are rendered (500 full rows dominated this page's HTML).
+    anomalyQuery(true, 100),
+    anomalyQuery(false, 50),
     query<{
       run_id: number;
       job_name: string;
@@ -573,8 +636,8 @@ export async function getDataHealthPayload() {
       SELECT r.run_id, r.job_name, r.target_date::text AS target_date,
              to_char(r.started_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS') AS started_at,
              r.status, r.rows_in, r.rows_upserted,
-             CASE WHEN length(r.error_message) > 4000
-                  THEN left(r.error_message, 4000) || ' … [truncated]'
+             CASE WHEN length(r.error_message) > 2000
+                  THEN left(r.error_message, 2000) || ' … [truncated]'
                   ELSE r.error_message END AS error_message,
              s.name AS source_name
       FROM ingestion_runs r
@@ -583,49 +646,19 @@ export async function getDataHealthPayload() {
       ORDER BY r.started_at DESC, r.run_id DESC
       LIMIT 50
     `),
-    query<{
-      stocks: string;
-      daily_prices: string;
-      index_daily: string;
-      stock_indicators_daily: string;
-      market_breadth_daily: string;
-      sector_metrics_daily: string;
-      index_rrg_daily: string;
-      financial_results: string;
-      corporate_events: string;
-      sector_fundamentals_quarterly: string;
-      institutional_flows_daily: string;
-      fpi_sector_flows: string;
-      fpi_sector_backtest: string;
-      watchlists: string;
-      journal_entries: string;
-    }>(`
+    getDataHealthTableStats(),
+    // Personal counts stay live (never cached), combined into one query.
+    // Phase 8 optional tables: to_regclass guards keep this working before
+    // the additive migration (`null` renders as "—", never a fabricated 0).
+    query<{ watchlists: string; journal_entries: string; screener_presets: string | null; intraday: string | null }>(`
       SELECT
-        (SELECT COUNT(*) FROM stocks)::text AS stocks,
-        (SELECT COUNT(*) FROM daily_prices)::text AS daily_prices,
-        (SELECT COUNT(*) FROM index_daily)::text AS index_daily,
-        (SELECT COUNT(*) FROM stock_indicators_daily)::text AS stock_indicators_daily,
-        (SELECT COUNT(*) FROM market_breadth_daily)::text AS market_breadth_daily,
-        (SELECT COUNT(*) FROM sector_metrics_daily)::text AS sector_metrics_daily,
-        (SELECT COUNT(*) FROM index_rrg_daily)::text AS index_rrg_daily,
-        (SELECT COUNT(*) FROM financial_results)::text AS financial_results,
-        (SELECT COUNT(*) FROM corporate_events)::text AS corporate_events,
-        (SELECT COUNT(*) FROM sector_fundamentals_quarterly)::text AS sector_fundamentals_quarterly,
-        (SELECT COUNT(*) FROM institutional_flows_daily)::text AS institutional_flows_daily,
-        (SELECT COUNT(*) FROM fpi_sector_flows)::text AS fpi_sector_flows,
-        (SELECT COUNT(*) FROM fpi_sector_backtest)::text AS fpi_sector_backtest,
         (SELECT COUNT(*) FROM watchlists)::text AS watchlists,
-        (SELECT COUNT(*) FROM journal_entries)::text AS journal_entries
+        (SELECT COUNT(*) FROM journal_entries)::text AS journal_entries,
+        CASE WHEN to_regclass('public.screener_presets') IS NULL THEN NULL
+             ELSE (SELECT COUNT(*) FROM screener_presets)::text END AS screener_presets,
+        CASE WHEN to_regclass('public.intraday_breadth_snapshots') IS NULL THEN NULL
+             ELSE (SELECT COUNT(*) FROM intraday_breadth_snapshots)::text END AS intraday
     `),
-    query<{ db_bytes: string }>(`SELECT pg_database_size(current_database())::text AS db_bytes`).catch(() => []),
-    // Phase 8 optional tables: count separately so the stats block still works before the
-    // additive migration has been applied (`null` renders as "—", never as a fabricated 0).
-    query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM screener_presets`)
-      .then((rows) => Number(rows[0]?.n ?? 0))
-      .catch(() => null),
-    query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM intraday_breadth_snapshots`)
-      .then((rows) => Number(rows[0]?.n ?? 0))
-      .catch(() => null),
   ]).then(
     (v) => ({ ok: true as const, v }),
     (err: unknown) => ({ ok: false as const, err: err instanceof Error ? err : new Error(String(err)) }),
@@ -636,38 +669,30 @@ export async function getDataHealthPayload() {
       freshness: [],
       runs: [],
       anomalies: [],
+      anomalyCounts: emptyCounts,
       stats: null,
       exceptions: [],
     };
   }
-  const [freshness, runs, anomalies, exceptions, statsRows, sizeRows, presetCount, intradayCount] = data.v;
+  const [freshness, runs, activeAnomalies, inactiveAnomalies, exceptions, tableStats, personalRows] = data.v;
 
-  const dbBytes = sizeRows[0]?.db_bytes ? Number(sizeRows[0].db_bytes) : null;
-  const stats = statsRows[0]
-    ? {
-        stocks: Number(statsRows[0].stocks),
-        daily_prices: Number(statsRows[0].daily_prices),
-        index_daily: Number(statsRows[0].index_daily),
-        stock_indicators_daily: Number(statsRows[0].stock_indicators_daily),
-        market_breadth_daily: Number(statsRows[0].market_breadth_daily),
-        sector_metrics_daily: Number(statsRows[0].sector_metrics_daily),
-        index_rrg_daily: Number(statsRows[0].index_rrg_daily),
-        financial_results: Number(statsRows[0].financial_results),
-        corporate_events: Number(statsRows[0].corporate_events),
-        sector_fundamentals_quarterly: Number(statsRows[0].sector_fundamentals_quarterly),
-        institutional_flows_daily: Number(statsRows[0].institutional_flows_daily),
-        fpi_sector_flows: Number(statsRows[0].fpi_sector_flows),
-        fpi_sector_backtest: Number(statsRows[0].fpi_sector_backtest),
-        watchlists: Number(statsRows[0].watchlists),
-        journal_entries: Number(statsRows[0].journal_entries),
-        screener_presets: presetCount,
-        intraday_breadth_snapshots: intradayCount,
-        db_size_mb: dbBytes !== null ? Number((dbBytes / (1024 * 1024)).toFixed(1)) : null,
-        neon_free_limit_mb: 1024,
-      }
-    : null;
+  const activeCount = Number(activeAnomalies[0]?.total_count ?? 0);
+  const inactiveCount = Number(inactiveAnomalies[0]?.total_count ?? 0);
+  const anomalies = [...activeAnomalies, ...inactiveAnomalies].map(({ total_count: _t, ...row }) => row);
+  const anomalyCounts = { total: activeCount + inactiveCount, active: activeCount, inactive: inactiveCount };
 
-  return { db, freshness, runs, anomalies, stats, exceptions };
+  const personal = personalRows[0];
+  const stats = {
+    ...tableStats.counts,
+    watchlists: Number(personal?.watchlists ?? 0),
+    journal_entries: Number(personal?.journal_entries ?? 0),
+    screener_presets: personal?.screener_presets == null ? null : Number(personal.screener_presets),
+    intraday_breadth_snapshots: personal?.intraday == null ? null : Number(personal.intraday),
+    db_size_mb: tableStats.db_size_mb,
+    neon_free_limit_mb: 1024,
+  };
+
+  return { db, freshness, runs, anomalies, anomalyCounts, stats, exceptions };
 }
 
 // ============================================================================

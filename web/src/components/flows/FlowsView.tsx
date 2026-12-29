@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import dynamic from "next/dynamic";
 import { Building2, Landmark, ShieldAlert } from "lucide-react";
 import type { FlowsPayload } from "@/lib/flows-server";
+import type { CashPayload, FpiSectorPayload } from "@/lib/flows";
 import { cn } from "@/lib/format";
 // Recharts-heavy panel loads as a separate chunk, out of First Load JS.
 const CashFlowsPanel = dynamic(
@@ -18,16 +19,72 @@ import { FpiSectorsPanel } from "./FpiSectorsPanel";
 
 export type FlowsTabKey = "cash" | "fpi";
 
+function TabLoading({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+  if (error) {
+    return (
+      <div className="card flex flex-col items-start gap-3 px-5 py-6">
+        <p className="text-[12.5px] text-muted">This tab could not be loaded ({error}).</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="focus-ring rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-line-strong"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+  return <div className="h-[420px] w-full animate-pulse rounded-xl bg-surface-muted/60" aria-hidden />;
+}
+
 const TABS_ORDER: FlowsTabKey[] = ["cash", "fpi"];
 
 export function FlowsView({
-  payload,
   initialTab = "cash",
+  cash: initialCash,
+  fpi: initialFpi,
+  freshness,
+  cashDays,
+  fpiPeriods,
 }: {
-  payload: FlowsPayload;
   initialTab?: FlowsTabKey;
+  /** Only the initially opened tab's data is server-rendered; the other
+   *  tab is fetched from /api/flows?part=… on first click. */
+  cash: CashPayload | null;
+  fpi: FpiSectorPayload | null;
+  freshness: FlowsPayload["freshness"];
+  cashDays: number;
+  fpiPeriods: number;
 }) {
   const [tab, setTab] = useState<FlowsTabKey>(initialTab);
+  const [cash, setCash] = useState<CashPayload | null>(initialCash);
+  const [fpi, setFpi] = useState<FpiSectorPayload | null>(initialFpi);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    const needCash = tab === "cash" && cash === null;
+    const needFpi = tab === "fpi" && fpi === null;
+    if (!needCash && !needFpi) return;
+    const ctrl = new AbortController();
+    setLoadError(null);
+    fetch(`/api/flows?part=${tab}`, { signal: ctrl.signal })
+      .then(async (res) => {
+        const json = (await res.json()) as {
+          cash?: CashPayload;
+          fpi?: FpiSectorPayload;
+          error?: string;
+        };
+        if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+        if (needCash && json.cash) setCash(json.cash);
+        if (needFpi && json.fpi) setFpi(json.fpi);
+      })
+      .catch((err: unknown) => {
+        if (ctrl.signal.aborted) return;
+        setLoadError(err instanceof Error ? err.message : "Could not load this tab.");
+      });
+    return () => ctrl.abort();
+  }, [tab, cash, fpi, retryTick]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabListRef = useRef<HTMLDivElement | null>(null);
 
@@ -77,8 +134,6 @@ export function FlowsView({
     tabRefs.current[next]?.focus();
   };
 
-  const cashDays = payload.cash.segments.find((s) => s.key === payload.cash.primary)?.days.length ?? 0;
-  const fpiPeriods = payload.fpi.periods.length;
 
   const tabs: Array<{
     key: FlowsTabKey;
@@ -170,9 +225,15 @@ export function FlowsView({
 
       <div role="tabpanel" id={`flows-panel-${tab}`} aria-labelledby={`flows-tab-${tab}`}>
         {tab === "cash" ? (
-          <CashFlowsPanel cash={payload.cash} freshness={payload.freshness.institutional_flows} />
+          cash ? (
+            <CashFlowsPanel cash={cash} freshness={freshness.institutional_flows} />
+          ) : (
+            <TabLoading error={loadError} onRetry={() => setRetryTick((t) => t + 1)} />
+          )
+        ) : fpi ? (
+          <FpiSectorsPanel fpi={fpi} freshness={freshness.fpi_sector_flows} />
         ) : (
-          <FpiSectorsPanel fpi={payload.fpi} freshness={payload.freshness.fpi_sector_flows} />
+          <TabLoading error={loadError} onRetry={() => setRetryTick((t) => t + 1)} />
         )}
       </div>
     </div>

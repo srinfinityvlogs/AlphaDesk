@@ -57,10 +57,39 @@ export interface ScreenerUniverseRow {
   is_weekly_inside: boolean | null;
 }
 
-export interface ScreenerResultRow extends ScreenerUniverseRow {
+/**
+ * Client-bound screener row: only the fields the results table and CSV
+ * export actually use. The full universe row (~40 fields) stays server-side
+ * for preset/filter evaluation; shipping it per result row dominated the
+ * /screeners HTML payload.
+ */
+export type ScreenerResultRow = Pick<
+  ScreenerUniverseRow,
+  | "stock_id"
+  | "symbol"
+  | "company_name"
+  | "sector_name"
+  | "cap_tier"
+  | "trade_date"
+  | "close"
+  | "ret_1d"
+  | "ret_1w"
+  | "ret_1m"
+  | "ret_3m"
+  | "rsi_14"
+  | "rs_rank"
+  | "at20_cr"
+  | "vol_ratio_20"
+  | "pct_from_52wh"
+  | "pct_from_ath"
+  | "stage"
+  | "setup_flags"
+  | "weekly_setup_flags"
+  | "is_weekly_inside"
+> & {
   sparkline: number[]; // split/bonus-adjusted closes, oldest → newest (up to 60 sessions)
   matched_presets: string[]; // labels of selected presets this stock matched
-}
+};
 
 export interface ScreenerMeta {
   trade_date: string | null;

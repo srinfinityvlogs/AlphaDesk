@@ -114,6 +114,13 @@ export default async function MarketDataPage({ searchParams }: { searchParams: P
   const hasAnything =
     dataPoints.days.length > 0 || Boolean(multibaggers) || Boolean(comebacks) || themes.themes.length > 0;
 
+  const orderedDays = [...dataPoints.days].sort((a, b) => b.date.localeCompare(a.date));
+  const activeDay = orderedDays.find((d) => d.date === selectedDate) ?? orderedDays[0] ?? null;
+  const selectedThemeSlug =
+    (themes.themes.find((x) => x.slug === selectedTheme) ??
+      themes.themes.find((x) => x.computed) ??
+      themes.themes[0])?.slug ?? null;
+
   const tabCounts: Record<ResearchTab, string> = {
     points: `${dataPoints.days.length} session${dataPoints.days.length === 1 ? "" : "s"}`,
     multibaggers: multibaggers ? `${multibaggers.summary.episodes_5x.toLocaleString("en-IN")} episodes` : "not run",
@@ -239,7 +246,11 @@ export default async function MarketDataPage({ searchParams }: { searchParams: P
       </nav>
 
       {tab === "points" && (
-        <DataPointsPanel days={dataPoints.days} selectedDate={selectedDate} meta={dataPoints.meta} />
+        <DataPointsPanel
+          sessions={dataPoints.days.map((d) => ({ date: d.date, cards: d.cards.length }))}
+          active={activeDay}
+          meta={dataPoints.meta}
+        />
       )}
 
       {tab === "multibaggers" &&
@@ -268,7 +279,15 @@ export default async function MarketDataPage({ searchParams }: { searchParams: P
         ))}
 
       {tab === "themes" && (
-        <ThemesView themes={themes.themes} selectedSlug={selectedTheme} meta={themes.meta} />
+        <ThemesView
+          themes={themes.themes.map((t) =>
+            t.slug === selectedThemeSlug
+              ? t
+              : { ...t, description: null, symbols: [], payload: null, holdings: [] },
+          )}
+          selectedSlug={selectedTheme}
+          meta={themes.meta}
+        />
       )}
 
       {/* Footnote */}

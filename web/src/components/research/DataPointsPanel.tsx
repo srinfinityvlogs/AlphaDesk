@@ -85,17 +85,18 @@ function DataPointCardView({ card }: { card: DataPointCard }) {
 }
 
 export function DataPointsPanel({
-  days,
-  selectedDate,
+  sessions,
+  active,
   meta,
   baseHref = "/market-data",
 }: {
-  days: DataPointDay[];
-  selectedDate: string | null;
+  /** Session index only (date + card count); full cards ship for the active day alone. */
+  sessions: Array<{ date: string; cards: number }>;
+  active: DataPointDay | null;
   meta: StudySnapshotMeta | null;
   baseHref?: string;
 }) {
-  if (days.length === 0) {
+  if (sessions.length === 0 || !active) {
     return (
       <Panel>
         <EmptyState
@@ -113,8 +114,7 @@ export function DataPointsPanel({
     );
   }
 
-  const ordered = [...days].sort((a, b) => b.date.localeCompare(a.date));
-  const active = ordered.find((d) => d.date === selectedDate) ?? ordered[0];
+  const ordered = [...sessions].sort((a, b) => b.date.localeCompare(a.date));
   const latest = ordered[0];
   const generated = meta?.generated_at ? fmtIstStamp(meta.generated_at) : null;
 
@@ -155,7 +155,7 @@ export function DataPointsPanel({
               <Link
                 key={d.date}
                 href={`${baseHref}?tab=points&date=${d.date}`}
-                title={`${d.cards.length} cards · ${fmtDateIN(d.date)}`}
+                title={`${d.cards} cards · ${fmtDateIN(d.date)}`}
                 className={cn(
                   "rounded-lg border px-2.5 py-1 text-[11.5px] font-medium tabular-nums transition-colors",
                   isActive
@@ -170,7 +170,7 @@ export function DataPointsPanel({
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-subtle">
           <span>
-            {active.cards.length} cards · {days.length} session{days.length === 1 ? "" : "s"} stored
+            {active.cards.length} cards · {sessions.length} session{sessions.length === 1 ? "" : "s"} stored
           </span>
           {generated && (
             <span className="inline-flex items-center gap-1">

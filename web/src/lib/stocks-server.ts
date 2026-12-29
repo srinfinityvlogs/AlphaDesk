@@ -265,8 +265,31 @@ async function attachSparklines(
   matched: Map<number, string[]>,
 ): Promise<ScreenerResultRow[]> {
   const spark = await getSparklines(rows.map((r) => r.stock_id), 60);
+  // Slim to the fields the results table + CSV use, rounded to display
+  // precision (full float8 values were most of the /screeners payload).
+  const r2 = (v: number | null) => (v === null ? null : Math.round(v * 100) / 100);
   return rows.map((r) => ({
-    ...r,
+    stock_id: r.stock_id,
+    symbol: r.symbol,
+    company_name: r.company_name,
+    sector_name: r.sector_name,
+    cap_tier: r.cap_tier,
+    trade_date: r.trade_date,
+    close: Math.round(r.close * 100) / 100,
+    ret_1d: r2(r.ret_1d),
+    ret_1w: r2(r.ret_1w),
+    ret_1m: r2(r.ret_1m),
+    ret_3m: r2(r.ret_3m),
+    rsi_14: r2(r.rsi_14),
+    rs_rank: r2(r.rs_rank),
+    at20_cr: r2(r.at20_cr),
+    vol_ratio_20: r2(r.vol_ratio_20),
+    pct_from_52wh: r2(r.pct_from_52wh),
+    pct_from_ath: r2(r.pct_from_ath),
+    stage: r.stage,
+    setup_flags: r.setup_flags,
+    weekly_setup_flags: r.weekly_setup_flags,
+    is_weekly_inside: r.is_weekly_inside,
     sparkline: spark[r.stock_id] ?? [],
     matched_presets: matched.get(r.stock_id) ?? [],
   }));
@@ -557,13 +580,11 @@ export interface EarningsResultRow {
   company_name: string;
   sector_name: string | null;
   period_end: string;
-  fy_label: string;
   basis: string;
   source_code: string | null;
   source_name: string | null;
   revenue_cr: number | null;
   sales_yoy_pct: number | null;
-  op_profit_cr: number | null;
   opm_pct: number | null;
   net_profit_cr: number | null;
   profit_yoy_pct: number | null;
@@ -686,10 +707,10 @@ async function getEarningsDataImpl(params: {
       `
       SELECT DISTINCT ON (f.stock_id)
              f.stock_id, s.symbol, s.company_name, sec.name AS sector_name,
-             f.period_end::text AS period_end, f.fy_label, f.basis,
+             f.period_end::text AS period_end, f.basis,
              ds.code AS source_code, ds.name AS source_name,
              f.revenue_cr::float8 AS revenue_cr, f.sales_yoy_pct::float8 AS sales_yoy_pct,
-             f.op_profit_cr::float8 AS op_profit_cr, f.opm_pct::float8 AS opm_pct,
+             f.opm_pct::float8 AS opm_pct,
              f.net_profit_cr::float8 AS net_profit_cr, f.profit_yoy_pct::float8 AS profit_yoy_pct,
              f.profit_turn_flag, f.eps::float8 AS eps,
              to_char(f.filed_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') AS filed_at_ist,
@@ -711,21 +732,19 @@ async function getEarningsDataImpl(params: {
       company_name: String(r.company_name ?? ""),
       sector_name: (r.sector_name as string | null) ?? null,
       period_end: String(r.period_end),
-      fy_label: String(r.fy_label ?? ""),
       basis: String(r.basis ?? ""),
       source_code: (r.source_code as string | null) ?? null,
       source_name: (r.source_name as string | null) ?? null,
-      revenue_cr: r.revenue_cr === null || r.revenue_cr === undefined ? null : Number(r.revenue_cr),
-      sales_yoy_pct: r.sales_yoy_pct === null || r.sales_yoy_pct === undefined ? null : Number(r.sales_yoy_pct),
-      op_profit_cr: r.op_profit_cr === null || r.op_profit_cr === undefined ? null : Number(r.op_profit_cr),
-      opm_pct: r.opm_pct === null || r.opm_pct === undefined ? null : Number(r.opm_pct),
-      net_profit_cr: r.net_profit_cr === null || r.net_profit_cr === undefined ? null : Number(r.net_profit_cr),
-      profit_yoy_pct: r.profit_yoy_pct === null || r.profit_yoy_pct === undefined ? null : Number(r.profit_yoy_pct),
+      revenue_cr: r.revenue_cr === null || r.revenue_cr === undefined ? null : Math.round(Number(r.revenue_cr) * 100) / 100,
+      sales_yoy_pct: r.sales_yoy_pct === null || r.sales_yoy_pct === undefined ? null : Math.round(Number(r.sales_yoy_pct) * 100) / 100,
+      opm_pct: r.opm_pct === null || r.opm_pct === undefined ? null : Math.round(Number(r.opm_pct) * 100) / 100,
+      net_profit_cr: r.net_profit_cr === null || r.net_profit_cr === undefined ? null : Math.round(Number(r.net_profit_cr) * 100) / 100,
+      profit_yoy_pct: r.profit_yoy_pct === null || r.profit_yoy_pct === undefined ? null : Math.round(Number(r.profit_yoy_pct) * 100) / 100,
       profit_turn_flag: (r.profit_turn_flag as string | null) ?? null,
-      eps: r.eps === null || r.eps === undefined ? null : Number(r.eps),
+      eps: r.eps === null || r.eps === undefined ? null : Math.round(Number(r.eps) * 100) / 100,
       filed_at_ist: (r.filed_at_ist as string | null) ?? null,
       filed_date: (r.filed_date as string | null) ?? null,
-      post_move_pct: r.post_move_pct === null || r.post_move_pct === undefined ? null : Number(r.post_move_pct),
+      post_move_pct: r.post_move_pct === null || r.post_move_pct === undefined ? null : Math.round(Number(r.post_move_pct) * 100) / 100,
     }));
   }
 

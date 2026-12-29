@@ -124,7 +124,14 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
           </>
         }
       />
-      <FlowsView payload={payload} initialTab={initialTab} />
+      <FlowsView
+        initialTab={initialTab}
+        cash={initialTab === "cash" ? payload.cash : null}
+        fpi={initialTab === "fpi" ? payload.fpi : null}
+        freshness={payload.freshness}
+        cashDays={primaryCash?.days.length ?? 0}
+        fpiPeriods={payload.fpi.periods.length}
+      />
     </>
   );
 }

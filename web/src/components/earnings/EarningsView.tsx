@@ -67,7 +67,11 @@ function releaseCell(r: EarningsResultRow): { main: string; sub: string | null }
   return { main: "Not available", sub: null };
 }
 
-export function EarningsView({ payload }: { payload: EarningsPayload }) {
+// Freshness/computedAt are rendered by the server page header, so they are
+// not serialized into the client payload.
+export type EarningsViewPayload = Omit<EarningsPayload, "freshness" | "computedAt">;
+
+export function EarningsView({ payload }: { payload: EarningsViewPayload }) {
   const { quarters, selected, fyLabel, rows, sort, verdict, verdictCounts, upcoming } = payload;
 
   const base = useMemo(

@@ -154,9 +154,10 @@ export default async function DashboardPage() {
     (acc, b) => (b.latestDate && (!acc || b.latestDate > acc) ? b.latestDate : acc),
     null,
   );
-  const heatRows = breadthHistory.map((r) => ({
+  const heatRows = breadthHistory.slice(-125).map((r) => ({
     trade_date: r.trade_date,
-    pct_above_50dma: r.pct_above_50dma,
+    pct_above_50dma:
+      r.pct_above_50dma === null ? null : Math.round(r.pct_above_50dma * 10) / 10,
     n_elig_50dma: r.n_elig_50dma,
   }));
   const heatStats = heatDistribution(heatRows);

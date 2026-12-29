@@ -164,8 +164,11 @@ function AnomalyTable({ rows, compact = false }: { rows: AnomalyTableRow[]; comp
 }
 
 export default async function DataHealthPage() {
-  const payload = await getDataHealthPayload();
-  const { db, freshness, runs, anomalies, stats, exceptions } = payload;
+  const [payload, reportArchive] = await Promise.all([
+    getDataHealthPayload(),
+    getReportArchive().catch(() => null),
+  ]);
+  const { db, freshness, runs, anomalies, anomalyCounts, stats, exceptions } = payload;
 
   if (!db.connected) {
     return (
@@ -190,7 +193,6 @@ export default async function DataHealthPage() {
   const sizeMb = stats?.db_size_mb ?? null;
   const limitMb = stats?.neon_free_limit_mb ?? 1024;
   const sizePct = sizeMb !== null ? (sizeMb / limitMb) * 100 : 0;
-  const reportArchive = await getReportArchive().catch(() => null);
 
   // Phase 7 · ops_v1.0 digest (alert-health) and local backup metadata
   const opsHealthRow = freshness.find((f) => f.dataset_key === "ops_health") ?? null;
@@ -253,9 +255,9 @@ export default async function DataHealthPage() {
         />
         <StatTile
           label="Unverified anomalies"
-          value={fmtNum(anomalies.length, 0)}
-          tone={anomalies.length > 0 ? "warn" : "pos"}
-          sub={`${fmtNum(activeAnomalies.length, 0)} on active mainboard scrips · ${fmtNum(inactiveAnomalies.length, 0)} on inactive / rights-entitlement symbols.`}
+          value={fmtNum(anomalyCounts.total, 0)}
+          tone={anomalyCounts.total > 0 ? "warn" : "pos"}
+          sub={`${fmtNum(anomalyCounts.active, 0)} on active mainboard scrips · ${fmtNum(anomalyCounts.inactive, 0)} on inactive / rights-entitlement symbols.`}
         />
         <StatTile
           label="Failed / partial runs (last 50)"
@@ -1244,12 +1246,12 @@ export default async function DataHealthPage() {
           title="Unverified price anomalies"
           subtitle="A 1-day close move of at least ±35% with no matching verified NSE split or bonus. These rows stay in the data as published and are listed here for manual review — never silently adjusted."
           right={
-            <Badge tone={activeAnomalies.length > 0 ? "warn" : "pos"} dot>
-              {activeAnomalies.length} on active mainboard
+            <Badge tone={anomalyCounts.active > 0 ? "warn" : "pos"} dot>
+              {anomalyCounts.active} on active mainboard
             </Badge>
           }
         />
-        {activeAnomalies.length === 0 ? (
+        {anomalyCounts.active === 0 ? (
           <div className="px-5 py-6 text-xs text-muted">
             No unverified anomalies on active mainboard scrips. Verified splits and bonuses from NSE
             corporate actions resolve matching jumps automatically.
@@ -1259,6 +1261,12 @@ export default async function DataHealthPage() {
             <div className="thin-scroll max-h-[420px] overflow-auto px-5 py-2">
               <AnomalyTable rows={activeAnomalies} />
             </div>
+            {anomalyCounts.active > activeAnomalies.length && (
+              <div className="border-t border-line px-5 py-2.5 text-[11px] text-muted">
+                Showing the {activeAnomalies.length} most recent of {fmtNum(anomalyCounts.active, 0)} unverified
+                anomalies on active mainboard scrips.
+              </div>
+            )}
             <div className="flex items-start gap-2 border-t border-line px-5 py-3 text-[11px] leading-relaxed text-muted">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden />
               <span>
@@ -1272,13 +1280,13 @@ export default async function DataHealthPage() {
           </>
         )}
 
-        {inactiveAnomalies.length > 0 && (
+        {anomalyCounts.inactive > 0 && (
           <details className="group border-t border-line px-5 py-3">
             <summary className="focus-ring cursor-pointer list-none text-[11.5px] font-medium text-muted transition-colors hover:text-ink">
               <span className="mr-1.5 inline-block text-subtle transition-transform group-open:rotate-90">
                 ▸
               </span>
-              Show {inactiveAnomalies.length} flagged row{inactiveAnomalies.length === 1 ? "" : "s"} on
+              Show {anomalyCounts.inactive} flagged row{anomalyCounts.inactive === 1 ? "" : "s"} on
               inactive scrips outside the active universe (rights entitlements, suspended or
               delisted symbols)
             </summary>
@@ -1291,6 +1299,11 @@ export default async function DataHealthPage() {
             <div className="thin-scroll mt-2 max-h-[360px] overflow-auto">
               <AnomalyTable rows={inactiveAnomalies} compact />
             </div>
+            {anomalyCounts.inactive > inactiveAnomalies.length && (
+              <p className="mt-2 text-[11px] text-muted">
+                Showing the {inactiveAnomalies.length} most recent of {fmtNum(anomalyCounts.inactive, 0)} flagged rows.
+              </p>
+            )}
           </details>
         )}
       </Panel>
