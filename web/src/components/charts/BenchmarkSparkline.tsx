@@ -12,7 +12,7 @@ export function BenchmarkSparkline({
   positive,
   height = 58,
 }: {
-  data: Array<{ date: string; close: number }>;
+  data: Array<[string, number]>; // [date, close] tuples
   positive: boolean;
   height?: number;
 }) {
@@ -35,12 +35,12 @@ export function BenchmarkSparkline({
 
   const W = 100;
   const padY = 4;
-  const min = Math.min(...data.map((d) => d.close));
-  const max = Math.max(...data.map((d) => d.close));
+  const min = Math.min(...data.map((d) => d[1]));
+  const max = Math.max(...data.map((d) => d[1]));
   const span = max - min || 1;
   const x = (i: number) => (i / (data.length - 1)) * W;
   const y = (v: number) => padY + (1 - (v - min) / span) * (height - padY * 2);
-  const line = data.map((d, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(2)},${y(d.close).toFixed(2)}`).join(" ");
+  const line = data.map((d, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(2)},${y(d[1]).toFixed(2)}`).join(" ");
   const area = `${line} L${W},${height} L0,${height} Z`;
   const hoverPoint = hover !== null ? data[hover] : null;
 
@@ -62,7 +62,7 @@ export function BenchmarkSparkline({
         preserveAspectRatio="none"
         className="h-full w-full"
         role="img"
-        aria-label={`Sparkline, ${fmtDateShortIN(data[0].date)} to ${fmtDateShortIN(data[data.length - 1].date)}`}
+        aria-label={`Sparkline, ${fmtDateShortIN(data[0][0])} to ${fmtDateShortIN(data[data.length - 1][0])}`}
       >
         <defs>
           <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
@@ -83,7 +83,7 @@ export function BenchmarkSparkline({
               strokeWidth={1}
               vectorEffect="non-scaling-stroke"
             />
-            <circle cx={x(hover)} cy={y(hoverPoint.close)} r={2.6} fill={color} />
+            <circle cx={x(hover)} cy={y(hoverPoint[1])} r={2.6} fill={color} />
           </>
         )}
       </svg>
@@ -95,10 +95,10 @@ export function BenchmarkSparkline({
             transform: `translate(-${hover > data.length / 2 ? 100 : 0}%, -100%)`,
           }}
         >
-          <div className="text-[10px] font-medium text-subtle">{fmtDateShortIN(hoverPoint.date)}</div>
+          <div className="text-[10px] font-medium text-subtle">{fmtDateShortIN(hoverPoint[0])}</div>
           <div className="flex items-center gap-1.5 text-[11px] tabular-nums text-ink">
             <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} aria-hidden />
-            Close {fmtNum(hoverPoint.close)}
+            Close {fmtNum(hoverPoint[1])}
           </div>
         </div>
       )}

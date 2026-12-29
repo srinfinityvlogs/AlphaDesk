@@ -134,6 +134,17 @@ body {
   display: none;
 }
 
+/* Breadth heatmap cells: one shared class instead of repeating long
+   utility strings on 125 cells in SSR markup + flight payload. */
+.heat-cell {
+  aspect-ratio: 1 / 1;
+  border-radius: 2.5px;
+}
+.heat-cell-latest {
+  outline: 2px solid color-mix(in srgb, var(--text) 70%, transparent);
+  outline-offset: 1px;
+}
+
 .thin-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;

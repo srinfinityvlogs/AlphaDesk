@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, CalendarClock, Info } from "lucide-react";
 import type { EarningsPayload, EarningsResultRow, EarningsSort } from "@/lib/stocks-server";
 import {
@@ -73,6 +73,14 @@ export type EarningsViewPayload = Omit<EarningsPayload, "freshness" | "computedA
 
 export function EarningsView({ payload }: { payload: EarningsViewPayload }) {
   const { quarters, selected, fyLabel, rows, sort, verdict, verdictCounts, upcoming } = payload;
+  // Render only the first page of rows initially (each SSR row is ~1.7 kB of
+  // HTML); all rows are already in the client payload, so "Show more" is
+  // instant. Same for the upcoming-dates table.
+  const PAGE = 40;
+  const [visible, setVisible] = useState(PAGE);
+  useEffect(() => setVisible(PAGE), [rows]);
+  const [visibleUpcoming, setVisibleUpcoming] = useState(15);
+  useEffect(() => setVisibleUpcoming(15), [upcoming]);
 
   const base = useMemo(
     () => ({ q: selected, sort, verdict, showAll: payload.showAll }),
@@ -283,7 +291,7 @@ export function EarningsView({ payload }: { payload: EarningsViewPayload }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => {
+                  {rows.slice(0, visible).map((r) => {
                     const v = verdictOf(r);
                     const rel = releaseCell(r);
                     const verdictTone = v ? VERDICT_TONE[v] : "neutral";
@@ -383,6 +391,28 @@ export function EarningsView({ payload }: { payload: EarningsViewPayload }) {
         </div>
       )}
 
+      {visible < rows.length && (
+        <div className="-mt-2 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVisible((v) => v + PAGE)}
+            className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+          >
+            Show {Math.min(PAGE, rows.length - visible)} more results
+          </button>
+          <button
+            type="button"
+            onClick={() => setVisible(rows.length)}
+            className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+          >
+            Show all {rows.length} results
+          </button>
+          <span className="text-[11px] text-subtle">
+            Rendering {visible} of {rows.length}
+          </span>
+        </div>
+      )}
+
       {/* Verdict legend */}
       <Panel>
         <PanelHeader
@@ -436,7 +466,7 @@ export function EarningsView({ payload }: { payload: EarningsViewPayload }) {
                 </tr>
               </thead>
               <tbody>
-                {upcoming.map((u, i) => (
+                {upcoming.slice(0, visibleUpcoming).map((u, i) => (
                   <tr key={`${u.symbol}-${u.event_date}-${i}`} className="border-b border-line/60 last:border-0">
                     <td className="whitespace-nowrap px-3 py-2 text-[12px] font-medium tabular-nums text-ink">
                       {fmtDateIN(u.event_date)}
@@ -456,6 +486,17 @@ export function EarningsView({ payload }: { payload: EarningsViewPayload }) {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {visibleUpcoming < upcoming.length && (
+          <div className="border-t border-line px-5 py-2.5">
+            <button
+              type="button"
+              onClick={() => setVisibleUpcoming(upcoming.length)}
+              className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+            >
+              Show all {upcoming.length} expected dates
+            </button>
           </div>
         )}
         {payload.upcomingTotal > upcoming.length && (

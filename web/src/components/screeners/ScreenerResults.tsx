@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -132,6 +132,14 @@ export function ScreenerResults({
 }) {
   const [display, setDisplay] = useState<"table" | "charts">("table");
   const [copied, setCopied] = useState<"idle" | "ok" | "fail">("idle");
+  // Render only the first page of rows initially: each SSR table row (with
+  // its sparkline SVG) is ~3.5 kB of HTML, so 100 rows dominated the page
+  // payload. All rows are already in the client payload — "Show more"
+  // reveals them instantly, and CSV/copy always use the full set.
+  const PAGE = 30;
+  const [visible, setVisible] = useState(PAGE);
+  useEffect(() => setVisible(PAGE), [rows]);
+  const visibleRows = rows.slice(0, visible);
 
   const hasRows = rows.length > 0;
 
@@ -280,7 +288,7 @@ export function ScreenerResults({
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {visibleRows.map((r) => (
                 <tr key={r.stock_id} className="border-b border-line/60 last:border-0 hover:bg-surface-2">
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-2.5">
@@ -341,7 +349,7 @@ export function ScreenerResults({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {rows.map((r) => (
+          {visibleRows.map((r) => (
             <article key={r.stock_id} className="card flex flex-col gap-3 p-4">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -391,6 +399,28 @@ export function ScreenerResults({
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {visible < rows.length && (
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVisible((v) => v + PAGE)}
+            className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+          >
+            Show {Math.min(PAGE, rows.length - visible)} more rows
+          </button>
+          <button
+            type="button"
+            onClick={() => setVisible(rows.length)}
+            className="focus-ring inline-flex items-center rounded-full border border-line bg-surface px-3 py-1.5 text-[11.5px] font-medium text-muted transition-colors hover:text-ink"
+          >
+            Show all {rows.length} rows
+          </button>
+          <span className="text-[11px] text-subtle">
+            Rendering {visible} of {rows.length} rows — CSV and copy include all {rows.length}.
+          </span>
         </div>
       )}
 

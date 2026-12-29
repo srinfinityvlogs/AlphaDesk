@@ -290,7 +290,12 @@ async function attachSparklines(
     setup_flags: r.setup_flags,
     weekly_setup_flags: r.weekly_setup_flags,
     is_weekly_inside: r.is_weekly_inside,
-    sparkline: spark[r.stock_id] ?? [],
+    // Downsample 60 closes to ~31 points (every 2nd + latest): the sparkline
+    // is 66-190px wide, so alternate sessions are invisible, but the array
+    // was a large slice of the serialized row payload.
+    sparkline: (spark[r.stock_id] ?? []).filter(
+      (_, i, a) => i % 2 === 0 || i === a.length - 1,
+    ),
     matched_presets: matched.get(r.stock_id) ?? [],
   }));
 }

@@ -115,14 +115,12 @@ export function BreadthHeatmap({
                   ? `${fmtDateIN(r.trade_date)} · no stocks eligible for 50 DMA yet`
                   : `${fmtDateIN(r.trade_date)} · ${fmtNum(pct, 1)}% above 50 DMA (${fmtNum(r.n_elig_50dma, 0)} eligible)`
               }
-              className={
-                "aspect-square rounded-[2.5px] " +
-                (isLatest ? "outline outline-2 outline-offset-[1px] outline-ink/70" : "")
+              className={isLatest ? "heat-cell heat-cell-latest" : "heat-cell"}
+              style={
+                pct === null
+                  ? { backgroundColor: "var(--surface-muted)", opacity: 0.55 }
+                  : { backgroundColor: heatColor(pct) }
               }
-              style={{
-                backgroundColor: pct === null ? "var(--surface-muted)" : heatColor(pct),
-                opacity: pct === null ? 0.55 : 1,
-              }}
             />
           );
         })}

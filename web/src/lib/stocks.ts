@@ -87,7 +87,7 @@ export type ScreenerResultRow = Pick<
   | "weekly_setup_flags"
   | "is_weekly_inside"
 > & {
-  sparkline: number[]; // split/bonus-adjusted closes, oldest → newest (up to 60 sessions)
+  sparkline: number[]; // split/bonus-adjusted closes, oldest → newest (60 sessions downsampled to ~31 points)
   matched_presets: string[]; // labels of selected presets this stock matched
 };
 
