@@ -97,11 +97,13 @@ def parse_shareholding_html(raw: bytes | str) -> list[dict[str, Any]]:
     promoter/FII/DII/government/public percentages present on the page.
     """
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
-    start = text.find('id="quarterly-shp"')
+    # Anchor on the divs: the tab buttons also carry data-tab-id="quarterly-shp"
+    # / "yearly-shp" earlier in the section, which would truncate the fragment.
+    start = text.find('<div id="quarterly-shp"')
     if start < 0:
         raise ShareholdingParseError("No quarterly shareholding section on page")
     # The quarterly table ends where the yearly tab content begins.
-    end = text.find('id="yearly-shp"', start)
+    end = text.find('<div id="yearly-shp"', start)
     fragment = text[start:end if end > start else start + 60000]
     parser = _TableParser()
     parser.feed(fragment)

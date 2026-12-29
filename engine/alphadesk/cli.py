@@ -777,7 +777,9 @@ def _main() -> None:
         from sqlalchemy import func, select
 
         from alphadesk.models import (
+            Alert,
             BulkBlockDeal,
+            Concall,
             CorporateEvent,
             DailyPrice,
             DatasetFreshness,
@@ -819,6 +821,8 @@ def _main() -> None:
                 ("fpi_sector_backtest", FpiSectorBacktest),
                 ("bulk_block_deals", BulkBlockDeal),
                 ("shareholding_quarterly", ShareholdingQuarterly),
+                ("concalls", Concall),
+                ("alerts", Alert),
                 ("reports", Report),
                 ("report_deliveries", ReportDelivery),
                 ("research_studies", ResearchStudy),

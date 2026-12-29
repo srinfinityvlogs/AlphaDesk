@@ -44,6 +44,7 @@ from alphadesk.db import upsert_rows
 from alphadesk.models import Concall, Stock
 
 logger = logging.getLogger(__name__)
+_PYPDF_WARNED = False
 
 NSE_ANNOUNCEMENTS_URL = "https://www.nseindia.com/api/corporate-announcements"
 SOURCE_CODE = "NSE_ANNOUNCEMENTS"
@@ -266,8 +267,11 @@ def pdf_text(data: bytes, max_pages: int = 60) -> str:
     try:
         from pypdf import PdfReader
     except ImportError:
-        logger.warning("pypdf not installed; skipping transcript text extraction "
-                       "(pip install -e engine to enable extractive summaries)")
+        global _PYPDF_WARNED
+        if not _PYPDF_WARNED:
+            _PYPDF_WARNED = True
+            logger.warning("pypdf not installed; skipping transcript text extraction "
+                           "(pip install -e engine to enable extractive summaries)")
         return ""
     try:
         reader = PdfReader(io.BytesIO(data))
