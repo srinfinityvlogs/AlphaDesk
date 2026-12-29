@@ -177,14 +177,36 @@ def _main() -> None:
 
     p_rep = sub.add_parser(
         "generate-report",
-        help="Generate a Phase 5 automated report edition (morning | prelim | final) from stored data",
+        help="Generate a report edition (8am | prelim | full-day | weekly; morning/final aliases kept)",
     )
-    p_rep.add_argument("--type", dest="report_type", required=True, choices=["morning", "prelim", "final"])
+    p_rep.add_argument(
+        "--type", dest="report_type", required=True,
+        choices=["8am", "morning", "prelim", "full-day", "final", "weekly"],
+    )
     p_rep.add_argument("--date", type=str, default=None, help="Report date YYYY-MM-DD (default: today IST)")
     p_rep.add_argument("--no-global", action="store_true", help="Skip the live Yahoo global snapshot fetch")
     p_rep.add_argument("--no-rss", action="store_true", help="Skip RSS headline fetching")
     p_rep.add_argument("--no-prelim", action="store_true", help="Skip Yahoo preliminary index quotes (prelim only)")
     p_rep.add_argument("--no-telegram", action="store_true", help="Never send a Telegram push")
+
+    p_del = sub.add_parser(
+        "deliver-report",
+        help="Deliver the latest report edition via Telegram and/or SMTP email (PDF attached); logs to report_deliveries",
+    )
+    p_del.add_argument("--type", dest="report_type", required=True,
+                       choices=["8am", "morning", "prelim", "full-day", "final", "weekly"])
+    p_del.add_argument("--channel", choices=["telegram", "email", "both"], default="both")
+    p_del.add_argument("--date", type=str, default=None, help="Report date YYYY-MM-DD (default: latest stored)")
+    p_del.add_argument("--dry-run", action="store_true", help="Resolve the edition without sending or logging")
+
+    p_pdf = sub.add_parser(
+        "export-report-pdf",
+        help="Write a stored report edition as a PDF file (text/tables; no chart images)",
+    )
+    p_pdf.add_argument("--type", dest="report_type", required=True,
+                       choices=["8am", "morning", "prelim", "full-day", "final", "weekly"])
+    p_pdf.add_argument("--date", type=str, default=None, help="Report date YYYY-MM-DD (default: latest stored)")
+    p_pdf.add_argument("--out", type=Path, default=None, help="Output path (default: ./<filename>)")
 
     p_st = sub.add_parser(
         "run-studies",
@@ -294,7 +316,8 @@ def _main() -> None:
     ensure_connection(engine)
 
     if args.cmd not in ("health", "run-studies", "backfill-history", "alert-health",
-                        "check-alerts", "intraday-breadth", "backup", "restore"):
+                        "check-alerts", "intraday-breadth", "backup", "restore",
+                        "deliver-report", "export-report-pdf"):
         from alphadesk.pipeline import (  # noqa: F401
             ingest_single_trading_day,
             recompute_all_indicators_and_breadth,
@@ -586,6 +609,34 @@ def _main() -> None:
         if res.get("status") == "FAILED":
             raise SystemExit(1)
 
+    elif args.cmd == "deliver-report":
+        from alphadesk.ops.report_delivery import deliver_report
+
+        init_schema(engine)
+        res = deliver_report(
+            engine, settings, args.report_type, channel=args.channel,
+            report_date=date.fromisoformat(args.date) if args.date else None,
+            dry_run=args.dry_run,
+        )
+        print(f"Report delivery: {res}")
+        if res.get("status") in ("FAILED", "NOT_FOUND"):
+            raise SystemExit(1)
+
+    elif args.cmd == "export-report-pdf":
+        from alphadesk.ops.report_delivery import _report_dict, find_report
+        from alphadesk.report_pdf import render_report_pdf, report_pdf_filename
+
+        init_schema(engine)
+        row = find_report(engine, args.report_type,
+                          date.fromisoformat(args.date) if args.date else None)
+        if row is None:
+            print(f"No stored {args.report_type} report found.")
+            raise SystemExit(1)
+        report = _report_dict(row)
+        out = args.out or Path(report_pdf_filename(report))
+        out.write_bytes(render_report_pdf(report))
+        print(f"PDF written: {out} ({out.stat().st_size:,} bytes)")
+
     elif args.cmd == "run-studies":
         from alphadesk.research.runner import run_studies
 
@@ -740,6 +791,7 @@ def _main() -> None:
             JournalEntry,
             MarketBreadthDaily,
             Report,
+            ReportDelivery,
             ResearchStudy,
             ScreenerPreset,
             SectorFundamentalsQuarterly,
@@ -768,6 +820,7 @@ def _main() -> None:
                 ("bulk_block_deals", BulkBlockDeal),
                 ("shareholding_quarterly", ShareholdingQuarterly),
                 ("reports", Report),
+                ("report_deliveries", ReportDelivery),
                 ("research_studies", ResearchStudy),
                 ("theme_baskets", ThemeBasket),
                 ("watchlists", Watchlist),

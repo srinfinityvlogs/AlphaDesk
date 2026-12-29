@@ -47,7 +47,7 @@ from alphadesk.pipeline import (
     _log_run_start,
     _update_freshness,
 )
-from alphadesk.report_builders import build_morning_content, build_postmarket_content
+from alphadesk.report_builders import build_morning_content, build_postmarket_content, build_weekly_content
 from alphadesk.report_core import (
     REPORT_FORMULA_VERSION,
     REPORT_TYPES,
@@ -59,7 +59,9 @@ from alphadesk.report_core import (
     fmt_date_long,
     fmt_date_med,
     get_calendar_row,
+    latest_trading_day_on_or_before,
     prev_trading_day,
+    resolve_report_type,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,7 +70,7 @@ IST = ZoneInfo("Asia/Kolkata")
 REPORT_SOURCE_CODE = "ALPHADESK_REPORT_ENGINE"
 FRESHNESS_KEY = "reports"
 FRESHNESS_DISPLAY = "Automated Reports (report_v1.0)"
-FRESHNESS_CADENCE = "Weekdays 08:30, 16:15 & 20:00 IST (NSE trading days)"
+FRESHNESS_CADENCE = "Weekdays 08:30 (8AM), 16:15 (Prelim) & 20:00 (Full Day) IST + Weekly wrap Sat"
 VOLATILE_KEYS = ("fetched_at", "generated_at")
 
 
@@ -97,6 +99,8 @@ def _as_ist(now: datetime | None) -> datetime:
 def _edition_status(report_type: str, missing: list[dict[str, Any]]) -> str:
     if report_type == "MORNING":
         return "MORNING"
+    if report_type == "WEEKLY":
+        return "WEEKLY"
     if report_type == "PRELIM":
         return "PRELIMINARY"
     return "FINAL_PARTIAL" if any(m.get("required_for_final") for m in missing) else "FINAL_VERIFIED"
@@ -106,8 +110,13 @@ def _titles(report_type: str, report_date: date, expected_session: date, status:
     long_date = fmt_date_long(report_date)
     if report_type == "MORNING":
         return (
-            f"Morning Pre-Market Brief — {long_date}",
-            f"08:30 IST edition · reference session {fmt_date_med(expected_session)}",
+            f"8AM Report — {long_date}",
+            f"08:30 IST pre-market edition · reference session {fmt_date_med(expected_session)}",
+        )
+    if report_type == "WEEKLY":
+        return (
+            f"Weekly Wrap — week ended {long_date}",
+            "Weekly edition · index moves, breadth, sector rotation, flows and the week ahead",
         )
     if report_type == "PRELIM":
         return (
@@ -115,8 +124,8 @@ def _titles(report_type: str, report_date: date, expected_session: date, status:
             "16:15 IST edition · official EOD inputs may still be pending",
         )
     if status == "FINAL_VERIFIED":
-        return (f"Post-Market Final — {long_date}", "20:00 IST edition · verified against stored NSE EOD data")
-    return (f"Post-Market Final — {long_date}", "20:00 IST edition · some official inputs pending")
+        return (f"Full Day Report — {long_date}", "20:00 IST edition · verified against stored NSE EOD data")
+    return (f"Full Day Report — {long_date}", "20:00 IST edition · some official inputs pending")
 
 
 def _hash_payload(
@@ -339,9 +348,12 @@ def generate_report(
     The result always carries ``status`` (the generation outcome: ``CREATED``, ``NO_CHANGE``,
     ``SKIPPED_HOLIDAY`` or raises after logging ``FAILED``), ``report_type`` and ``report_date``.
     """
-    rtype = (report_type or "").strip().upper()
-    if rtype not in REPORT_TYPES:
-        raise ValueError(f"report_type must be one of {', '.join(REPORT_TYPES)} (got {report_type!r})")
+    rtype = resolve_report_type(report_type)
+    if rtype is None:
+        raise ValueError(
+            f"report_type must be one of {', '.join(REPORT_TYPES)} or an edition alias "
+            f"(8am | prelim | full-day | weekly) (got {report_type!r})"
+        )
 
     now = _as_ist(now)
     rdate = report_date or now.date()
@@ -350,7 +362,13 @@ def generate_report(
     t0 = time.monotonic()
 
     # ---- Gate: trading day? Start the run log only for trading days. -----------------------
+    # WEEKLY is normally run on Saturday: normalise report_date back to the
+    # last trading session of the week so the edition keys on that Friday.
     with engine.begin() as conn:
+        if rtype == "WEEKLY":
+            last_session = latest_trading_day_on_or_before(conn, rdate)
+            if last_session is not None:
+                rdate = last_session
         cal = get_calendar_row(conn, rdate)
         if cal is None:
             source_id = _get_source_id(conn, REPORT_SOURCE_CODE)
@@ -440,6 +458,8 @@ def generate_report(
             ctx = ReportContext(report_type=rtype, report_date=rdate, generated_at=now, data=data)
             if rtype == "MORNING":
                 build_morning_content(ctx)
+            elif rtype == "WEEKLY":
+                build_weekly_content(ctx)
             else:
                 build_postmarket_content(ctx)
             ctx.finalize()

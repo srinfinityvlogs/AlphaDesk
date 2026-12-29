@@ -582,7 +582,7 @@ def test_final_verified_report_content(db) -> None:
         assert row["is_latest"] is True
         assert row["reference_session"] == SESSION
         assert row["formula_version"] == "report_v1.0"
-        assert row["title"] == "Post-Market Final — Thursday, 24 December 2026"
+        assert row["title"] == "Full Day Report — Thursday, 24 December 2026"
         sections = row["sections_json"]
         assert [s["number"] for s in sections] == list(range(1, 11))
         assert [s["id"] for s in sections] == [
@@ -807,7 +807,7 @@ def test_morning_report_uses_prior_session_and_lists_unavailable(monkeypatch: py
     assert res["freshness_status"] == "Current"
     with engine.connect() as conn:
         row = conn.execute(select(Report).where(Report.report_id == res["report_id"])).mappings().one()
-        assert row["title"] == "Morning Pre-Market Brief — Monday, 28 December 2026"
+        assert row["title"] == "8AM Report — Monday, 28 December 2026"
         sections = {s["id"]: s for s in row["sections_json"]}
         assert list(sections) == [
             "cover", "before_bell", "world", "nifty50", "money_sectors", "policy_macro", "world_news", "movers_results", "deals", "calendar",
@@ -963,8 +963,8 @@ def test_telegram_push_only_for_new_revision(monkeypatch: pytest.MonkeyPatch, db
     assert first["status"] == "CREATED" and first["telegram"] == {"sent": True}
     assert len(sent) == 1
     text = sent[0]
-    assert "Post-Market Final — Thursday, 24 December 2026" in text
-    assert "Final Verified" in text
+    assert "Full Day Report — Thursday, 24 December 2026" in text
+    assert "Full Day — Verified" in text
     assert "Nifty 50 25,280.40 (-0.96%)" in text
     assert "Breadth: Weak · Regime: Stay in cash" in text
     assert "FII cash -₹1,855.2 Cr" in text

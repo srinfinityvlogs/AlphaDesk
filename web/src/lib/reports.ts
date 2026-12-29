@@ -10,9 +10,14 @@ export interface ReportStatusMeta {
 
 const STATUS_META: Record<string, ReportStatusMeta> = {
   MORNING: {
-    label: "Morning Pre-Market",
+    label: "8AM Pre-Market",
     tone: "brand",
     hint: "08:30 IST pre-market brief built from the prior completed session, global closes and calendars.",
+  },
+  WEEKLY: {
+    label: "Weekly Wrap",
+    tone: "plum",
+    hint: "Weekly edition covering the trading week just ended: index moves, breadth, sector rotation, flows and the week ahead.",
   },
   PRELIMINARY: {
     label: "Preliminary",
@@ -20,12 +25,12 @@ const STATUS_META: Record<string, ReportStatusMeta> = {
     hint: "16:15 IST first read. Official EOD inputs that are not stored yet are marked Pending Update.",
   },
   FINAL_VERIFIED: {
-    label: "Final Verified",
+    label: "Full Day — Verified",
     tone: "pos",
-    hint: "20:00 IST final edition — every core input required for the final report was stored at generation time.",
+    hint: "20:00 IST Full Day edition — every core input required for the final report was stored at generation time.",
   },
   FINAL_PARTIAL: {
-    label: "Final Edition — Inputs Pending",
+    label: "Full Day — Inputs Pending",
     tone: "warn",
     hint: "20:00 IST edition generated while at least one input required for the final report was still missing. Missing inputs are listed inside.",
   },
@@ -53,8 +58,8 @@ export interface ReportTypeMeta {
 
 const TYPE_META: Record<string, ReportTypeMeta> = {
   MORNING: {
-    short: "Pre-Market",
-    label: "Morning Pre-Market",
+    short: "8AM",
+    label: "8AM Pre-Market",
     slot: "08:30 IST Pre-Market",
     time: "08:30 IST",
     tone: "brand",
@@ -69,14 +74,38 @@ const TYPE_META: Record<string, ReportTypeMeta> = {
     blurb: "First post-close read. Inputs not yet published by NSE are marked Pending Update, never estimated.",
   },
   FINAL: {
-    short: "Final",
-    label: "Post-Market Final",
-    slot: "20:00 IST Final",
+    short: "Full Day",
+    label: "Full Day Report",
+    slot: "20:00 IST Full Day",
     time: "20:00 IST",
     tone: "plum",
     blurb: "End-of-day edition verified against stored NSE EOD, breadth, sector metrics and flows.",
   },
+  WEEKLY: {
+    short: "Weekly",
+    label: "Weekly Wrap",
+    slot: "Weekly Wrap",
+    time: "Sat 09:00 IST",
+    tone: "plum",
+    blurb: "The week in review: index moves, breadth, sector rotation, flows and the week ahead.",
+  },
 };
+
+/** Product edition aliases (?type=8am|full-day|weekly) -> stored report_type. */
+export const EDITION_ALIASES: Record<string, string> = {
+  "8am": "MORNING",
+  morning: "MORNING",
+  prelim: "PRELIM",
+  "full-day": "FINAL",
+  fullday: "FINAL",
+  final: "FINAL",
+  weekly: "WEEKLY",
+};
+
+export function resolveEditionType(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return EDITION_ALIASES[value.trim().toLowerCase()] ?? null;
+}
 
 export function reportTypeMeta(type: string | null | undefined): ReportTypeMeta {
   const key = (type ?? "").toUpperCase();

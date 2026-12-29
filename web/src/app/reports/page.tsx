@@ -12,6 +12,7 @@ import {
   fmtReportDay,
   fmtReportStamp,
   reportStatusMeta,
+  resolveEditionType,
 } from "@/lib/reports";
 import { cn, fmtNum, fmtPct } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -281,18 +282,33 @@ function ArchiveRow({ r }: { r: ReportListItem }) {
   );
 }
 
-const FILTERS: Array<{ key: "ALL" | ReportType; label: string }> = [
+const FILTERS: Array<{ key: "ALL" | ReportType; label: string; param?: string }> = [
   { key: "ALL", label: "All editions" },
-  { key: "MORNING", label: "Morning" },
-  { key: "PRELIM", label: "Preliminary" },
-  { key: "FINAL", label: "Final" },
+  { key: "MORNING", label: "8AM", param: "8am" },
+  { key: "FINAL", label: "Full Day", param: "full-day" },
+  { key: "WEEKLY", label: "Weekly", param: "weekly" },
+  { key: "PRELIM", label: "Preliminary", param: "prelim" },
 ];
 
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
   const rawType = Array.isArray(sp.type) ? sp.type[0] : sp.type;
-  const upper = (rawType ?? "").toUpperCase();
-  const activeType: ReportType | null = isReportType(upper) ? upper : null;
+  const resolved = resolveEditionType(rawType) ?? (rawType ?? "").toUpperCase();
+  const activeType: ReportType | null = isReportType(resolved) ? resolved : null;
+  const pick = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
+  const q = pick(sp.q).trim();
+  const from = pick(sp.from).trim();
+  const to = pick(sp.to).trim();
+  const hasFilters = Boolean(q || from || to);
+  const filterHref = (param?: string) => {
+    const params = new URLSearchParams();
+    if (param) params.set("type", param);
+    if (q) params.set("q", q);
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    const qs = params.toString();
+    return qs ? `/reports?${qs}` : "/reports";
+  };
 
   const db = configuredDbStatus();
   if (!db.connected) {
@@ -308,7 +324,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     );
   }
 
-  const archive = await getReportArchive(activeType).catch((err: unknown): Error => (err instanceof Error ? err : new Error(String(err))));
+  const archive = await getReportArchive(activeType, { q, from, to }).catch((err: unknown): Error => (err instanceof Error ? err : new Error(String(err))));
   if (archive instanceof Error) {
     return (
       <>
@@ -333,15 +349,15 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <span className="text-brand">AlphaDesk · Automated Reports · report_v1.0</span>
           <span className="inline-flex items-center gap-1.5">
             <CalendarClock className="h-3.5 w-3.5" aria-hidden />
-            Weekdays · 08:30 · 16:15 · 20:00 IST
+            8AM · Full Day · Weekly
           </span>
         </div>
         <div className="mt-4 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div className="min-w-0 max-w-3xl">
             <h1 className="font-serif text-[48px] leading-[0.95] tracking-tight text-ink sm:text-[60px]">Reports</h1>
             <p className="mt-3 text-[14px] leading-relaxed text-muted">
-              Three editions every NSE trading day — a pre-market brief before the bell, a preliminary
-              post-market read at 16:15 IST and a verified final at 20:00 IST. Each edition is built
+              An 8AM pre-market brief before the bell, a Full Day edition verified at 20:00 IST
+              (with a 16:15 preliminary read), and a Weekly wrap of the trading week. Each edition is built
               deterministically from stored data with every number labelled Sourced or Calculated.
               Inputs not stored at generation time are listed as Pending Update or Unavailable, never
               estimated.
@@ -357,7 +373,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             <div className="flex flex-wrap gap-1.5 text-[10px] font-medium text-subtle md:justify-end">
               <span className="rounded-md border border-line bg-surface px-2 py-1">No LLM narrative</span>
               <span className="rounded-md border border-line bg-surface px-2 py-1">Immutable revisions</span>
-              <span className="rounded-md border border-line bg-surface px-2 py-1">Print / PDF ready</span>
+              <span className="rounded-md border border-line bg-surface px-2 py-1">PDF download</span>
             </div>
           </div>
         </div>
@@ -378,9 +394,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 {!activeType && (
                   <pre className="mx-auto mt-3 w-fit max-w-full overflow-x-auto rounded-lg bg-surface-muted px-3 py-2 text-left text-[11px] leading-relaxed text-ink">
 {`cd engine
-.venv/bin/alphadesk generate-report --type morning
-.venv/bin/alphadesk generate-report --type prelim
-.venv/bin/alphadesk generate-report --type final`}
+.venv/bin/alphadesk generate-report --type 8am
+.venv/bin/alphadesk generate-report --type full-day
+.venv/bin/alphadesk generate-report --type weekly`}
                   </pre>
                 )}
                 {activeType && (
@@ -430,7 +446,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                   return (
                     <Link
                       key={f.key}
-                      href={f.key === "ALL" ? "/reports" : `/reports?type=${f.key}`}
+                      href={filterHref(f.param)}
                       aria-current={active ? "page" : undefined}
                       className={cn(
                         "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors",
@@ -446,6 +462,39 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 })}
               </nav>
             </div>
+            <form method="get" action="/reports" className="mb-3 flex flex-wrap items-end gap-2">
+              {activeType && (
+                <input type="hidden" name="type" value={FILTERS.find((f) => f.key === activeType)?.param ?? activeType} />
+              )}
+              <label className="flex flex-col gap-1 text-[11px] font-medium text-muted">
+                Search
+                <input
+                  type="search" name="q" defaultValue={q} placeholder="Title or date…"
+                  className="focus-ring w-52 rounded-lg border border-line bg-surface px-3 py-1.5 text-[12.5px] text-ink"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] font-medium text-muted">
+                From
+                <input type="date" name="from" defaultValue={from}
+                  className="focus-ring rounded-lg border border-line bg-surface px-3 py-1.5 text-[12.5px] text-ink" />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] font-medium text-muted">
+                To
+                <input type="date" name="to" defaultValue={to}
+                  className="focus-ring rounded-lg border border-line bg-surface px-3 py-1.5 text-[12.5px] text-ink" />
+              </label>
+              <button type="submit"
+                className="focus-ring rounded-full border border-line bg-surface px-4 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-surface-muted">
+                Filter
+              </button>
+              {hasFilters && (
+                <Link href={filterHref(FILTERS.find((f) => f.key === activeType)?.param)}
+                  className="text-[12px] font-medium text-brand hover:underline">
+                  Clear search/dates
+                </Link>
+              )}
+              <span className="ml-auto text-[11px] text-subtle">{reports.length} edition{reports.length === 1 ? "" : "s"}</span>
+            </form>
             <Panel className="overflow-hidden">
               {reports.length === 0 ? (
                 <EmptyState
@@ -470,11 +519,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-brand">
             <CalendarClock className="h-3.5 w-3.5" aria-hidden /> Schedule
           </div>
-          <h3 className="mt-2 text-[14.5px] font-semibold tracking-tight text-ink">Three slots, holiday-aware</h3>
+          <h3 className="mt-2 text-[14.5px] font-semibold tracking-tight text-ink">Editions, holiday-aware</h3>
           <ul className="mt-2 space-y-1.5 text-[12px] leading-relaxed text-muted">
-            <li><span className="font-medium text-ink">08:30 IST · Morning pre-market</span> — covers the upcoming trading day using the prior completed session, global closes and calendars.</li>
+            <li><span className="font-medium text-ink">08:30 IST · 8AM pre-market</span> — covers the upcoming trading day using the prior completed session, global closes and calendars.</li>
             <li><span className="font-medium text-ink">16:15 IST · Preliminary</span> — first post-close read. Official EOD inputs not yet published stay Pending Update.</li>
-            <li><span className="font-medium text-ink">20:00 IST · Final</span> — Final Verified when every required input is stored; otherwise Final Edition — Inputs Pending.</li>
+            <li><span className="font-medium text-ink">20:00 IST · Full Day</span> — Full Day Verified when every required input is stored; otherwise Full Day — Inputs Pending.</li>
+            <li><span className="font-medium text-ink">Saturday · Weekly wrap</span> — the trading week in review: index moves, breadth, sector rotation, flows, week ahead.</li>
             <li>Weekends and NSE holidays are skipped cleanly (no empty issues).</li>
           </ul>
         </Panel>
@@ -498,8 +548,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <p className="mt-2 text-[12px] leading-relaxed text-muted">
             A published issue never changes underneath you. Regenerating identical content is a no-op;
             revised data creates a new numbered revision while older ones remain readable. Every
-            edition lists its missing inputs and attributes each dataset it used. Optional Telegram
-            push announces each new revision.
+            edition lists its missing inputs and attributes each dataset it used. Telegram/email delivery
+            (alphadesk deliver-report) announces each edition; PDF download on every reader page.
           </p>
         </Panel>
       </section>

@@ -148,6 +148,24 @@ class ReportConfig:
         default_factory=lambda: bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
         and bool(os.getenv("TELEGRAM_CHAT_ID", "").strip())
     )
+    # Weekly wrap slot (Saturday morning IST; covers the week just ended).
+    weekly_slot_ist: str = "09:00 Sat"
+    # Optional SMTP email delivery (Wave C1). All of host/from/to must be set;
+    # username/password only when the provider requires auth (e.g. Gmail app
+    # password). Fail-soft: unconfigured email is SKIPPED, never an error.
+    smtp_host: str = field(default_factory=lambda: os.getenv("SMTP_HOST", "").strip())
+    smtp_port: int = field(default_factory=lambda: int(os.getenv("SMTP_PORT", "587") or "587"))
+    smtp_username: str = field(default_factory=lambda: os.getenv("SMTP_USERNAME", "").strip())
+    smtp_password: str = field(default_factory=lambda: os.getenv("SMTP_PASSWORD", ""))
+    smtp_use_tls: bool = field(
+        default_factory=lambda: os.getenv("SMTP_USE_TLS", "1").strip().lower() not in ("0", "false", "no")
+    )
+    email_from: str = field(default_factory=lambda: os.getenv("REPORT_EMAIL_FROM", "").strip())
+    email_to: str = field(default_factory=lambda: os.getenv("REPORT_EMAIL_TO", "").strip())
+
+    @property
+    def email_enabled(self) -> bool:
+        return bool(self.smtp_host and self.email_from and self.email_to)
 
 
 @dataclass(frozen=True)

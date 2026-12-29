@@ -233,7 +233,7 @@ export default async function ReportReaderPage({ params }: { params: Promise<{ i
               <StatusChip status={r.status} />
             </span>
           </div>
-          <ReportReaderControls />
+          <ReportReaderControls reportId={r.report_id} title={r.title} />
         </div>
       </div>
 
@@ -414,7 +414,7 @@ export default async function ReportReaderPage({ params }: { params: Promise<{ i
             <span>
               Reader tip: use <span className="font-medium text-muted">White / Black</span>,{" "}
               <span className="font-medium text-muted">A− / A+</span> and{" "}
-              <span className="font-medium text-muted">Print / PDF</span> above.
+              <span className="font-medium text-muted">PDF</span> / <span className="font-medium text-muted">Share</span> above.
             </span>
           </div>
         </div>

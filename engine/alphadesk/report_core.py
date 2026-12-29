@@ -37,20 +37,53 @@ from alphadesk.models import (
 )
 
 REPORT_FORMULA_VERSION = "report_v1.0"
-REPORT_TYPES = ("MORNING", "PRELIM", "FINAL")
-REPORT_TYPE_LABELS = {"MORNING": "Morning Pre-Market", "PRELIM": "Preliminary", "FINAL": "Final"}
+REPORT_TYPES = ("MORNING", "PRELIM", "FINAL", "WEEKLY")
+REPORT_TYPE_LABELS = {
+    "MORNING": "8AM Pre-Market",
+    "PRELIM": "Preliminary",
+    "FINAL": "Full Day",
+    "WEEKLY": "Weekly Wrap",
+}
+
+# Product edition names (the8amreport-style) -> stored report_type.
+# PRELIM stays an internal early post-close read; the public "Full Day"
+# edition is FINAL (20:00 IST, verified EOD inputs).
+EDITION_ALIASES = {
+    "8am": "MORNING",
+    "morning": "MORNING",
+    "prelim": "PRELIM",
+    "full-day": "FINAL",
+    "fullday": "FINAL",
+    "final": "FINAL",
+    "weekly": "WEEKLY",
+}
+EDITION_LABELS = {"MORNING": "8AM", "PRELIM": "Preliminary", "FINAL": "Full Day", "WEEKLY": "Weekly"}
+
+
+def resolve_report_type(value: str | None) -> str | None:
+    """Map an edition alias / report_type (any case) to the stored report_type."""
+    if not value:
+        return None
+    key = value.strip().lower()
+    if key in EDITION_ALIASES:
+        return EDITION_ALIASES[key]
+    upper = key.upper()
+    return upper if upper in REPORT_TYPES else None
+
 
 SLOT_LABELS = {
     "MORNING": "08:30 IST Pre-Market",
     "PRELIM": "16:15 IST Preliminary",
-    "FINAL": "20:00 IST Final",
+    "FINAL": "20:00 IST Full Day",
+    "WEEKLY": "Weekly Wrap",
 }
 
 STATUS_LABELS = {
-    "MORNING": "Morning Pre-Market",
+    "MORNING": "8AM Pre-Market",
     "PRELIMINARY": "Preliminary",
-    "FINAL_VERIFIED": "Final Verified",
-    "FINAL_PARTIAL": "Final Edition — Inputs Pending",
+    "FINAL_VERIFIED": "Full Day — Verified",
+    "FINAL_PARTIAL": "Full Day — Inputs Pending",
+    "WEEKLY": "Weekly Wrap",
 }
 
 CORE_INDEX_SYMBOLS = (

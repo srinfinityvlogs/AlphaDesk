@@ -1978,3 +1978,167 @@ def build_postmarket_content(ctx: ReportContext) -> None:
     _post_economy_policy(ctx)
     _post_deals(ctx)
     _post_calendar_sources(ctx)
+
+
+# ---------------------------------------------------------------------------
+# WEEKLY wrap builder (Saturday; covers the trading week just ended)
+# ---------------------------------------------------------------------------
+
+
+def build_weekly_content(ctx: ReportContext) -> None:
+    """Weekly wrap from the same stored datasets as the daily editions.
+
+    ``ctx.report_date`` is the last trading session of the week (the engine
+    normalises a Saturday run back to Friday). Weekly index returns use the
+    stored index history (5-session change); sector rotation uses the latest
+    sector metrics (rank + 4-week return); breadth/flows are the latest
+    stored snapshots. Missing datasets are listed, never estimated.
+    """
+    data = ctx.data
+    T = ctx.report_date
+
+    sec = ctx.add_section("cover", "Cover", "Weekly wrap · week ended " + fmt_date_med(T))
+    sec["summary"] = (
+        f"Weekly wrap for the trading week ended {fmt_date_long(T)}: index moves, breadth, "
+        "sector rotation, institutional flows and the week ahead."
+    )
+    n50 = data.index("NIFTY_50")
+    bank = data.index("NIFTY_BANK")
+    vix = data.index("INDIA_VIX")
+    b = data.breadth
+    flows = data.flows
+
+    def _weekly_kpi(label: str, info: IndexInfo | None) -> dict[str, Any]:
+        if info is None:
+            ctx.add_missing("index_daily", f"weekly_{label}", f"{label} index history",
+                            "Unavailable", "No stored index history for the weekly wrap.", sec["id"])
+            return _kpi(label, "—", sub="Unavailable", status="Unavailable")
+        wk = info.ret_sessions(5)
+        return _kpi(
+            label, fmt_num(info.close), delta=_chg(wk), tone=_tone(wk),
+            sub=f"Week {_chg(wk) or '—'} · {fmt_date_med(info.trade_date)}",
+            source="NSE index_daily",
+        )
+
+    items = [
+        _weekly_kpi("Nifty 50", n50),
+        _weekly_kpi("Nifty Bank", bank),
+        _weekly_kpi("India VIX", vix),
+    ]
+    if b:
+        items.append(_kpi(
+            "Breadth (% > 50 DMA)",
+            f"{fmt_num(b.get('pct_above_50dma'))}%",
+            sub=f"{b.get('breadth_label') or '—'} · regime {b.get('regime_label') or '—'} · {fmt_date_med(b['trade_date'])}",
+            source="market_breadth_daily",
+        ))
+    else:
+        ctx.add_missing("market_breadth_daily", "weekly_breadth", "Market breadth",
+                        "Unavailable", "No stored breadth snapshot for the weekly wrap.", sec["id"])
+        items.append(_kpi("Breadth (% > 50 DMA)", "—", sub="Unavailable", status="Unavailable"))
+    for cat in ("FII", "DII"):
+        row = (flows or {}).get("rows", {}).get(cat) if flows else None
+        if row:
+            items.append(_kpi(
+                f"{cat} cash net (latest)",
+                fmt_cr(row.get("net_cr"), 1),
+                tone=_tone(row.get("net_cr")),
+                sub=f"Provisional · {fmt_date_med(flows['latest_date'])}",
+                source="NSE FII/DII cash",
+            ))
+        else:
+            items.append(_kpi(f"{cat} cash net (latest)", "—", sub="Unavailable", status="Unavailable"))
+    sec["blocks"].append(_kpis(items))
+    ctx.cover = {
+        "nifty_close": n50.close if n50 else None,
+        "nifty_pct": n50.ret_sessions(5) if n50 else None,
+        "nifty_is_prelim": False,
+        "bank_nifty_close": bank.close if bank else None,
+        "bank_nifty_pct": bank.ret_sessions(5) if bank else None,
+        "bank_nifty_is_prelim": False,
+        "vix": vix.close if vix else None,
+        "vix_pct": vix.ret_sessions(5) if vix else None,
+        "breadth_label": b.get("breadth_label") if b else None,
+        "regime_label": b.get("regime_label") if b else None,
+        "fii_net_cr": flows["rows"]["FII"]["net_cr"] if flows and flows["rows"].get("FII") else None,
+        "dii_net_cr": flows["rows"]["DII"]["net_cr"] if flows and flows["rows"].get("DII") else None,
+        "reference_session": T.isoformat(),
+    }
+    sec["sources"].append("NSE index_daily, market_breadth_daily, NSE FII/DII cash")
+
+    # Indices: week / month moves from stored history.
+    sec_idx = ctx.add_section("indices", "Indices — the week", "5-session and 21-session moves")
+    rows = []
+    for symbol, info in sorted(data.indices.items()):
+        if info is None:
+            continue
+        rows.append({
+            "index": info.name,
+            "close": fmt_num(info.close),
+            "week": _chg(info.ret_sessions(5)) or "—",
+            "month": _chg(info.ret_sessions(21)) or "—",
+            "pe": fmt_num(info.pe_ratio) if info.pe_ratio else "—",
+        })
+    if rows:
+        sec_idx["blocks"].append(_table(
+            "Core indices",
+            [_col("index", "Index"), _col("close", "Close", "right"), _col("week", "Week", "right"),
+             _col("month", "Month", "right"), _col("pe", "P/E", "right")],
+            rows, source="NSE index_daily (stored history)",
+        ))
+    else:
+        ctx.add_missing("index_daily", "weekly_indices", "Index history", "Unavailable",
+                        "No stored core index history.", sec_idx["id"])
+        sec_idx["blocks"].append(_paragraph("Index history unavailable for this edition.", status="Unavailable"))
+
+    # Sector rotation.
+    sec_sec = ctx.add_section("sectors", "Sector rotation", "Rank, quadrant and 4-week return")
+    srows = (data.sectors or {}).get("rows") or []
+    if srows:
+        sec_sec["blocks"].append(_table(
+            "Sectors by rank",
+            [_col("sector", "Sector"), _col("rank", "Rank", "right"), _col("quadrant", "Quadrant"),
+             _col("ret_4w", "4W", "right"), _col("above50", "% > 50 DMA", "right")],
+            [{
+                "sector": r["sector"],
+                "rank": r.get("rank_pos") if r.get("rank_pos") is not None else "—",
+                "quadrant": r.get("quadrant") or "—",
+                "ret_4w": _chg(r.get("ret_4w")) or "—",
+                "above50": f"{fmt_num(r.get('pct_above_50dma'))}%" if r.get("pct_above_50dma") is not None else "—",
+            } for r in srows],
+            note=f"Sector metrics as of {fmt_date_med(data.sectors['trade_date'])} vs {data.sectors['benchmark']}.",
+            source="sector_metrics_daily",
+        ))
+    else:
+        ctx.add_missing("sector_metrics_daily", "weekly_sectors", "Sector metrics", "Unavailable",
+                        "No stored sector metrics for the weekly wrap.", sec_sec["id"])
+        sec_sec["blocks"].append(_paragraph("Sector metrics unavailable for this edition.", status="Unavailable"))
+
+    # Breadth + flows narrative (deterministic, from stored rows).
+    sec_bf = ctx.add_section("breadth_flows", "Breadth & flows", "Latest stored snapshots")
+    bullets: list[str] = []
+    if b:
+        bullets.append(
+            f"Breadth {fmt_date_med(b['trade_date'])}: {fmt_num(b.get('pct_above_20dma'))}% above 20 DMA, "
+            f"{fmt_num(b.get('pct_above_50dma'))}% above 50 DMA, {fmt_num(b.get('pct_above_200dma'))}% above 200 DMA; "
+            f"advances {b.get('advances')}, declines {b.get('declines')}."
+        )
+    if flows:
+        for cat in ("FII", "DII"):
+            row = flows["rows"].get(cat)
+            if row:
+                bullets.append(
+                    f"{cat} cash net {fmt_cr(row.get('net_cr'), 1)} on {fmt_date_med(flows['latest_date'])} (provisional)."
+                )
+    fpi = data.fpi
+    if fpi:
+        bullets.append(
+            f"NSDL FPI sector flows: fortnight ended {fmt_date_med(fpi['period_end'])} (settled, latest available)."
+        )
+    if bullets:
+        sec_bf["blocks"].append(_bullets(bullets, title="Week-end snapshot"))
+    else:
+        sec_bf["blocks"].append(_paragraph("Breadth and flow snapshots unavailable for this edition.", status="Unavailable"))
+
+    # Week ahead + sources (reuse daily helpers).
+    _post_calendar_sources(ctx)

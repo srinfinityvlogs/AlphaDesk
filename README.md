@@ -152,9 +152,12 @@ python3.12 -m venv .venv
 **Automated reports (Phase 5, `report_v1.0`).** Deterministic editions from stored data plus optional Yahoo/RSS snapshots — no LLM narrative:
 
 ```bash
-.venv/bin/alphadesk generate-report --type morning    # 08:30 IST pre-market (reference = prior trading session)
+.venv/bin/alphadesk generate-report --type 8am        # 08:30 IST pre-market (reference = prior trading session; alias: morning)
 .venv/bin/alphadesk generate-report --type prelim     # 16:15 IST preliminary (Yahoo prelim quotes if NSE EOD absent)
-.venv/bin/alphadesk generate-report --type final      # 20:00 IST final (Final Verified only when EOD + flows are stored)
+.venv/bin/alphadesk generate-report --type full-day   # 20:00 IST Full Day (Verified only when EOD + flows are stored; alias: final)
+.venv/bin/alphadesk generate-report --type weekly     # Weekly wrap (run Saturday; keys on Friday's session)
+.venv/bin/alphadesk deliver-report --type 8am --channel both   # Telegram + SMTP email (PDF attached), logged
+.venv/bin/alphadesk export-report-pdf --type weekly   # write the edition as a PDF file
 ```
 
 - Flags: `--date YYYY-MM-DD` (default today IST), `--no-global` (skip Yahoo global snapshot), `--no-rss` (skip RSS headlines), `--no-prelim` (skip Yahoo preliminary index quotes), `--no-telegram`.
@@ -270,7 +273,8 @@ The job runs Monday–Friday at **19:00 local time**, so the Mac's timezone shou
 .venv/bin/alphadesk backfill-fpi-sectors                        # NSDL FPI sector history since 30 Apr 2022 (then recompute-flows)
 .venv/bin/alphadesk import-fpi-sectors path/to/fpi.csv|xlsx|html  # manual fallback for one or more NSDL fortnights
 .venv/bin/alphadesk recompute-flows                             # flow_v1.0 streaks, trailing 6M cumulative & backtest only
-.venv/bin/alphadesk generate-report --type morning|prelim|final # generate/refresh an edition (no-op when content unchanged)
+.venv/bin/alphadesk generate-report --type 8am|prelim|full-day|weekly # generate/refresh an edition (no-op when unchanged)
+.venv/bin/alphadesk deliver-report --type 8am|full-day|weekly --channel telegram|email|both # deliver + log
 .venv/bin/alphadesk generate-report --type final --no-global --no-rss --no-telegram   # offline/local run without external feeds or push
 .venv/bin/alphadesk backfill-indices --years 6                  # refresh 6Y Nifty Indices OHLC history (33 core indices)
 .venv/bin/alphadesk backfill-history --years 20                 # refresh local 20Y Parquet archive (indices + Yahoo equities; cached, resumable)

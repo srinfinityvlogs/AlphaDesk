@@ -9,8 +9,8 @@ import { cachedRead } from "./cache";
  * import this module at runtime; pass plain typed props instead.
  */
 
-export type ReportType = "MORNING" | "PRELIM" | "FINAL";
-export type ReportStatus = "MORNING" | "PRELIMINARY" | "FINAL_VERIFIED" | "FINAL_PARTIAL";
+export type ReportType = "MORNING" | "PRELIM" | "FINAL" | "WEEKLY";
+export type ReportStatus = "MORNING" | "PRELIMINARY" | "FINAL_VERIFIED" | "FINAL_PARTIAL" | "WEEKLY";
 
 export interface ReportCover {
   nifty_close?: number | null;
@@ -234,7 +234,13 @@ function toFullReport(row: RawReportRow): ReportFull {
 }
 
 export function isReportType(value: string | null | undefined): value is ReportType {
-  return value === "MORNING" || value === "PRELIM" || value === "FINAL";
+  return value === "MORNING" || value === "PRELIM" || value === "FINAL" || value === "WEEKLY";
+}
+
+export interface ReportArchiveFilters {
+  q?: string | null;
+  from?: string | null;
+  to?: string | null;
 }
 
 /** Latest editions (one per report_type + report_date), newest report date first. */
@@ -244,7 +250,7 @@ async function listLatestReportsImpl(limit = 120): Promise<ReportListItem[]> {
      FROM reports
      WHERE is_latest = true
      ORDER BY report_date DESC,
-              CASE report_type WHEN 'FINAL' THEN 0 WHEN 'PRELIM' THEN 1 ELSE 2 END,
+              CASE report_type WHEN 'FINAL' THEN 0 WHEN 'WEEKLY' THEN 1 WHEN 'PRELIM' THEN 2 ELSE 3 END,
               generated_at DESC,
               report_id DESC
      LIMIT $1`,
@@ -266,15 +272,27 @@ async function getReportsFreshnessImpl(): Promise<ReportsFreshnessRow | null> {
   return rows[0] ?? null;
 }
 
-async function getReportArchiveImpl(type: ReportType | null = null): Promise<ReportArchive> {
-  const [rows, freshness] = await Promise.all([listLatestReports(200), getReportsFreshness()]);
-  const counts: Record<"ALL" | ReportType, number> = { ALL: rows.length, MORNING: 0, PRELIM: 0, FINAL: 0 };
-  for (const r of rows) counts[r.report_type] = (counts[r.report_type] ?? 0) + 1;
-  return {
-    reports: type ? rows.filter((r) => r.report_type === type) : rows,
-    counts,
-    freshness,
+async function getReportArchiveImpl(
+  type: ReportType | null = null,
+  filters: ReportArchiveFilters = {},
+): Promise<ReportArchive> {
+  const [rows, freshness] = await Promise.all([listLatestReports(300), getReportsFreshness()]);
+  const counts: Record<"ALL" | ReportType, number> = {
+    ALL: rows.length, MORNING: 0, PRELIM: 0, FINAL: 0, WEEKLY: 0,
   };
+  for (const r of rows) counts[r.report_type] = (counts[r.report_type] ?? 0) + 1;
+  const q = (filters.q ?? "").trim().toLowerCase();
+  const from = filters.from && /^\d{4}-\d{2}-\d{2}$/.test(filters.from) ? filters.from : null;
+  const to = filters.to && /^\d{4}-\d{2}-\d{2}$/.test(filters.to) ? filters.to : null;
+  let reports = type ? rows.filter((r) => r.report_type === type) : rows;
+  if (from) reports = reports.filter((r) => r.report_date >= from);
+  if (to) reports = reports.filter((r) => r.report_date <= to);
+  if (q) {
+    reports = reports.filter((r) =>
+      [r.title, r.subtitle ?? "", r.slot_label, r.report_date].join(" ").toLowerCase().includes(q),
+    );
+  }
+  return { reports, counts, freshness };
 }
 
 async function getReportByIdImpl(rawId: string | number): Promise<ReportReaderPayload | null> {

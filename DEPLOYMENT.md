@@ -102,16 +102,17 @@ Schedule (all weekdays, IST = UTC+5:30):
 
 | Edition | IST | UTC cron in `reports.yml` | `report_type` |
 |---|---|---|---|
-| Morning pre-market | 08:30 | `0 3 * * 1-5` | `morning` |
+| 8AM pre-market | 08:30 | `0 3 * * 1-5` | `8am` (stored `MORNING`) |
 | Preliminary post-market | 16:15 | `45 10 * * 1-5` | `prelim` |
-| Final post-market | 20:00 | `30 14 * * 1-5` | `final` |
+| Full Day post-market | 20:00 | `30 14 * * 1-5` | `full-day` (stored `FINAL`) |
+| Weekly wrap | Sat 09:00 | `30 3 * * 6` | `weekly` (keys on Friday's session) |
 
 The engine checks `market_calendar`; weekends and NSE holidays are skipped cleanly (no empty rows).
 By default every new revision with `send_telegram` enabled sends a Telegram summary only if both
 Telegram secrets are configured.
 
 > GitHub cron can be delayed by a few minutes at busy times; that is fine. The slot label inside
-> the report is fixed (`08:30 IST Pre-Market`, `16:15 IST Preliminary`, `20:00 IST Final`).
+> the report is fixed (`08:30 IST Pre-Market`, `16:15 IST Preliminary`, `20:00 IST Full Day`, `Weekly Wrap`).
 
 ### 2.4 Deploy the web app on Vercel (recommended)
 
@@ -222,6 +223,13 @@ which are not in the shipped `launchd` template):
 
 # --- optional Phase 9 weekly P/E archive refresh (Saturday 10:30 IST; NOT installed by default — see §3D) ---
 # 30 10 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backfill-index-valuations --years 7 >> ../data/index_val_cron.log 2>&1
+
+# --- optional Wave C1 report delivery (NOT installed by default) ---
+# Generate + deliver each edition (Telegram and/or SMTP email with PDF attached;
+# unconfigured channels are skipped and logged in report_deliveries).
+# 35 8 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk generate-report --type 8am >> ../data/report_cron.log 2>&1 && .venv/bin/alphadesk deliver-report --type 8am --channel both >> ../data/report_cron.log 2>&1
+# 5 20 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk generate-report --type full-day >> ../data/report_cron.log 2>&1 && .venv/bin/alphadesk deliver-report --type full-day --channel both >> ../data/report_cron.log 2>&1
+# 0 9 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk generate-report --type weekly >> ../data/report_cron.log 2>&1 && .venv/bin/alphadesk deliver-report --type weekly --channel both >> ../data/report_cron.log 2>&1
 ```
 
 What each line does and why the order matters:
@@ -416,6 +424,8 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 | `TELEGRAM_BOT_TOKEN` | Optional reports + health alerts | No | Needs both Telegram values to send. Configured in root `.env` (and Actions) |
 | `TELEGRAM_CHAT_ID` | Optional reports + health alerts | No | See §6 |
 | `APP_BASE_URL` | Optional reports + health alerts | No | Public web URL for links inside Telegram messages |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_USE_TLS` | Optional report email delivery | No | SMTP server for `alphadesk deliver-report --channel email` (PDF attached). Gmail: `smtp.gmail.com:587` + app password |
+| `REPORT_EMAIL_FROM` / `REPORT_EMAIL_TO` | Optional report email delivery | No | Sender/recipient; email is skipped unless host + from + to are all set |
 | `DATA_DIR` | Engine | No | Default `data` (backups go to `<DATA_DIR>/backups/` by default) |
 | `INITIAL_BACKFILL_MONTHS` | Engine | No | Default `18` |
 | **`APP_ACCESS_PIN`** | **Web only** | **No** | **Optional single-PIN access gate. Gate is OFF when unset. Set the same value in Vercel (then redeploy) and optionally `web/.env.local`. Changing it logs everyone out. Keep it long and private — it is the only thing protecting the site if the Vercel URL leaks** |
@@ -441,6 +451,31 @@ exactly as before.
    `ALPHADESK_WEB_URL=https://alpha-desk-sigma.vercel.app` (or rely on `APP_BASE_URL`).
 4. Test from `engine/`: `.venv/bin/alphadesk revalidate-web` → `Web cache revalidated
    (source=revalidate-web).`
+
+### Report editions, PDF & delivery (Wave C1)
+
+Editions map onto stored report types: **8AM** = `MORNING` (08:30 IST),
+**Full Day** = `FINAL` (20:00 IST; `PRELIM` 16:15 remains the early read),
+**Weekly** = `WEEKLY` (run Saturday; keys on Friday's session). Archive:
+`/reports?type=8am|full-day|weekly` with search + date filters; every reader
+page has PDF download (`/api/reports/<id>/pdf`, generated on demand from the
+stored snapshot, text/tables v1) and Share.
+
+```bash
+cd engine
+.venv/bin/alphadesk generate-report --type weekly
+.venv/bin/alphadesk deliver-report --type 8am --channel both      # telegram|email|both
+.venv/bin/alphadesk deliver-report --type full-day --dry-run      # resolve only, no send/log
+.venv/bin/alphadesk export-report-pdf --type weekly               # writes ./alphadesk-weekly-<date>-rev1.pdf
+```
+
+Delivery is explicit (generation alone only sends the existing Telegram
+new-revision push). Every `deliver-report` attempt is logged in
+`report_deliveries` (`SENT`/`SKIPPED`/`FAILED`); unconfigured channels are
+skipped, and one channel failing never blocks the other. Email needs the
+SMTP env vars above (root `.env`); Telegram needs the bot token/chat id.
+Scheduling examples are in the §3 cron block (commented out — install only
+what you want, and remove with the other AlphaDesk lines when done).
 
 ---
 

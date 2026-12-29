@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Minus, Moon, Plus, Printer, Sun } from "lucide-react";
+import { Check, Download, Minus, Moon, Plus, Printer, Share2, Sun } from "lucide-react";
 import { cn } from "@/lib/format";
 
 const FONT_STEPS = [0.9, 1, 1.1, 1.22, 1.36];
@@ -13,8 +13,34 @@ const THEME_KEY = "alphadesk-theme";
  * Reader controls: White/Black theme, A−/A+ article text size and Print / Save PDF.
  * Theme shares the global `alphadesk-theme` preference; text size is stored separately.
  */
-export function ReportReaderControls() {
+export function ReportReaderControls({
+  reportId,
+  title,
+}: {
+  reportId?: number;
+  title?: string;
+}) {
   const [dark, setDark] = useState(false);
+  const [shared, setShared] = useState(false);
+
+  const share = async () => {
+    const url = window.location.href;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: title ?? "AlphaDesk report", url });
+        return;
+      }
+      throw new Error("no native share");
+    } catch {
+      try {
+        await navigator.clipboard.writeText(url);
+        setShared(true);
+        setTimeout(() => setShared(false), 2000);
+      } catch {
+        // clipboard unavailable; link is in the address bar
+      }
+    }
+  };
   const [fontIndex, setFontIndex] = useState(DEFAULT_FONT_INDEX);
   const [ready, setReady] = useState(false);
 
@@ -131,7 +157,25 @@ export function ReportReaderControls() {
           className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-surface-muted"
         >
           <Printer className="h-3.5 w-3.5" aria-hidden />
-          Print / PDF
+          Print
+        </button>
+        {reportId !== undefined && (
+          <a
+            href={`/api/reports/${reportId}/pdf`}
+            download
+            className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-surface-muted"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden />
+            PDF
+          </a>
+        )}
+        <button
+          type="button"
+          onClick={share}
+          className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1.5 text-[12px] font-medium text-ink transition-colors hover:bg-surface-muted"
+        >
+          {shared ? <Check className="h-3.5 w-3.5" aria-hidden /> : <Share2 className="h-3.5 w-3.5" aria-hidden />}
+          {shared ? "Link copied" : "Share"}
         </button>
       </div>
     </div>

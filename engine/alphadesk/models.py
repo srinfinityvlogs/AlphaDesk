@@ -702,11 +702,11 @@ class Report(Base):
     __tablename__ = "reports"
 
     report_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    report_type: Mapped[str] = mapped_column(String(12), nullable=False)  # MORNING | PRELIM | FINAL
+    report_type: Mapped[str] = mapped_column(String(12), nullable=False)  # MORNING(8AM) | PRELIM | FINAL(Full Day) | WEEKLY
     report_date: Mapped[date] = mapped_column(Date, nullable=False)
     revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     is_latest: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    status: Mapped[str] = mapped_column(String(24), nullable=False)  # MORNING | PRELIMINARY | FINAL_VERIFIED | FINAL_PARTIAL
+    status: Mapped[str] = mapped_column(String(24), nullable=False)  # MORNING | PRELIMINARY | FINAL_VERIFIED | FINAL_PARTIAL | WEEKLY
     slot_label: Mapped[str] = mapped_column(String(48), nullable=False)
     title: Mapped[str] = mapped_column(String(220), nullable=False)
     subtitle: Mapped[str | None] = mapped_column(Text)
@@ -727,6 +727,30 @@ class Report(Base):
         UniqueConstraint("report_type", "report_date", "revision", name="uq_reports_type_date_rev"),
         Index("ix_reports_type_date", "report_type", "report_date"),
         Index("ix_reports_latest_date", "is_latest", "report_date"),
+    )
+
+
+class ReportDelivery(Base):
+    """One delivery attempt of a report edition over one channel (Wave C1).
+
+    Written by ``alphadesk deliver-report`` (and never by generation itself, so
+    re-running delivery is explicit). ``status`` is SENT | SKIPPED | FAILED;
+    SKIPPED means the channel was not configured — not an error.
+    """
+
+    __tablename__ = "report_deliveries"
+
+    delivery_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("reports.report_id"), nullable=False)
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)  # telegram | email
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # SENT | SKIPPED | FAILED
+    recipient: Mapped[str | None] = mapped_column(String(220))  # chat id / email, never secrets
+    detail: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_report_deliveries_report", "report_id", "channel", "sent_at"),
     )
 
 
