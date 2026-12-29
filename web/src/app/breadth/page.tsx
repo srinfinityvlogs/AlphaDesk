@@ -5,7 +5,9 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Panel } from "@/components/ui/Panel";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
 import { DbDisconnected, EmptyState } from "@/components/ui/StateViews";
-import { BreadthView } from "@/components/breadth/BreadthView";
+import { BreadthView, type BreadthHistoryPoint } from "@/components/breadth/BreadthView";
+
+const round2 = (v: number | null): number | null => (v === null ? null : Math.round(v * 100) / 100);
 
 export const dynamic = "force-dynamic";
 
@@ -96,7 +98,37 @@ export default async function BreadthPage() {
         </Panel>
       ) : (
         <BreadthView
-          rows={rows}
+          latest={latest}
+          history={rows.map(
+            (r): BreadthHistoryPoint => [
+              r.trade_date,
+              round2(r.pct_above_20dma),
+              round2(r.pct_above_50dma),
+              round2(r.pct_above_200dma),
+              r.n_elig_20dma,
+              r.n_elig_50dma,
+              r.n_elig_200dma,
+              r.nh_52w,
+              r.nl_52w,
+            ],
+          )}
+          log={rows
+            .slice(-15)
+            .reverse()
+            .map((r) => ({
+              trade_date: r.trade_date,
+              advances: r.advances,
+              declines: r.declines,
+              ad_ratio: round2(r.ad_ratio),
+              pct_above_20dma: round2(r.pct_above_20dma),
+              pct_above_50dma: round2(r.pct_above_50dma),
+              pct_above_200dma: round2(r.pct_above_200dma),
+              nh_52w: r.nh_52w,
+              nl_52w: r.nl_52w,
+              breadth_label: r.breadth_label,
+              regime_score: r.regime_score,
+              regime_label: r.regime_label,
+            }))}
           breadthStatus={breadthFreshness?.status ?? null}
           lastSuccessAt={breadthFreshness?.last_success_at ?? null}
           intraday={intraday}

@@ -207,7 +207,7 @@ async function getSparklinesImpl(
   const out: Record<number, number[]> = {};
   for (const r of rows) {
     const id = Number(r.stock_id);
-    (out[id] ??= []).push(Number(r.c));
+    (out[id] ??= []).push(Math.round(Number(r.c) * 100) / 100);
   }
   return out;
 }

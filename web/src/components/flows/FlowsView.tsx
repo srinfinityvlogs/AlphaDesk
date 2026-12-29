@@ -1,10 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import dynamic from "next/dynamic";
 import { Building2, Landmark, ShieldAlert } from "lucide-react";
 import type { FlowsPayload } from "@/lib/flows-server";
 import { cn } from "@/lib/format";
-import { CashFlowsPanel } from "./CashFlowsPanel";
+// Recharts-heavy panel loads as a separate chunk, out of First Load JS.
+const CashFlowsPanel = dynamic(
+  () => import("./CashFlowsPanel").then((m) => m.CashFlowsPanel),
+  {
+    loading: () => (
+      <div className="h-[420px] w-full animate-pulse rounded-xl bg-surface-muted/60" aria-hidden />
+    ),
+  },
+);
 import { FpiSectorsPanel } from "./FpiSectorsPanel";
 
 export type FlowsTabKey = "cash" | "fpi";

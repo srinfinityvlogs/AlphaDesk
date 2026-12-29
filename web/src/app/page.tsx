@@ -21,7 +21,7 @@ import { DbDisconnected, EmptyState } from "@/components/ui/StateViews";
 import { BenchmarkSparkline } from "@/components/charts/BenchmarkSparkline";
 import { BreadthHeatmap, heatDistribution } from "@/components/charts/BreadthHeatmap";
 import { BreadthGauge } from "@/components/charts/BreadthGauge";
-import { HighsLowsChart } from "@/components/charts/HighsLowsChart";
+import { HighsLowsChartLazy as HighsLowsChart } from "@/components/charts/HighsLowsChartLazy";
 
 export const dynamic = "force-dynamic";
 

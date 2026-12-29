@@ -170,7 +170,7 @@ async function getBenchmarkCardsImpl(): Promise<IndexCardData[]> {
       pbRatio: latest.pb_ratio !== null ? Number(latest.pb_ratio) : null,
       divYield: latest.div_yield !== null ? Number(latest.div_yield) : null,
       pctBelow1YHigh: pctBelow !== null ? Number(pctBelow.toFixed(2)) : null,
-      sparkline: series.slice(-60).map((x) => ({ date: toIsoDate(x.trade_date) ?? "", close: Number(x.close) })),
+      sparkline: series.slice(-60).map((x) => ({ date: toIsoDate(x.trade_date) ?? "", close: Math.round(Number(x.close) * 100) / 100 })),
     });
   }
   return out;

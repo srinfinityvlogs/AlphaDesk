@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { Check, Minus, X } from "lucide-react";
 import type { BreadthRow, FreshnessRow, IntradayBreadthPayload } from "@/lib/queries";
 import {
@@ -15,9 +16,53 @@ import { Badge } from "@/components/ui/Badge";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
 import { BreadthGauge } from "@/components/charts/BreadthGauge";
 import { BreadthHeatmap } from "@/components/charts/BreadthHeatmap";
-import { BreadthLineChart } from "@/components/charts/BreadthLineChart";
-import { NetHighsChart } from "@/components/charts/NetHighsChart";
-import { IntradayBreadthSection } from "@/components/breadth/IntradayBreadthSection";
+// Recharts-heavy sections load as separate chunks, out of First Load JS.
+const ChartPlaceholder = ({ height }: { height: number }) => (
+  <div style={{ height }} className="w-full animate-pulse rounded-xl bg-surface-muted/60" aria-hidden />
+);
+const BreadthLineChart = dynamic(
+  () => import("@/components/charts/BreadthLineChart").then((m) => m.BreadthLineChart),
+  { loading: () => <ChartPlaceholder height={300} /> },
+);
+const NetHighsChart = dynamic(
+  () => import("@/components/charts/NetHighsChart").then((m) => m.NetHighsChart),
+  { loading: () => <ChartPlaceholder height={250} /> },
+);
+const IntradayBreadthSection = dynamic(
+  () => import("@/components/breadth/IntradayBreadthSection").then((m) => m.IntradayBreadthSection),
+  { loading: () => <ChartPlaceholder height={320} /> },
+);
+
+/**
+ * Slim history tuple per session (full rows are ~1.2 kB each in the RSC payload):
+ * [trade_date, pct20, pct50, pct200, n20, n50, n200, nh_52w, nl_52w]
+ */
+export type BreadthHistoryPoint = [
+  string,
+  number | null,
+  number | null,
+  number | null,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+export interface BreadthLogRow {
+  trade_date: string;
+  advances: number;
+  declines: number;
+  ad_ratio: number | null;
+  pct_above_20dma: number | null;
+  pct_above_50dma: number | null;
+  pct_above_200dma: number | null;
+  nh_52w: number;
+  nl_52w: number;
+  breadth_label: string;
+  regime_score: number | null;
+  regime_label: string | null;
+}
 
 type RangeKey = "1M" | "3M" | "6M" | "1Y";
 
@@ -125,14 +170,18 @@ function CheckRow({
 }
 
 export function BreadthView({
-  rows,
+  latest,
+  history,
+  log,
   breadthStatus,
   lastSuccessAt,
   intraday,
   intradayFreshness,
   todayIst,
 }: {
-  rows: BreadthRow[];
+  latest: BreadthRow;
+  history: BreadthHistoryPoint[];
+  log: BreadthLogRow[];
   breadthStatus: string | null;
   lastSuccessAt: string | null;
   intraday: IntradayBreadthPayload;
@@ -142,24 +191,23 @@ export function BreadthView({
   const [range, setRange] = useState<RangeKey>("6M");
   const [showTable, setShowTable] = useState(false);
 
-  const latest = rows[rows.length - 1];
-  const series = rows.slice(-RANGE_SESSIONS[range]).map((r) => ({
-    date: r.trade_date,
-    p20: r.pct_above_20dma,
-    p50: r.pct_above_50dma,
-    p200: r.pct_above_200dma,
-    n20: r.n_elig_20dma,
-    n50: r.n_elig_50dma,
-    n200: r.n_elig_200dma,
+  const series = history.slice(-RANGE_SESSIONS[range]).map((r) => ({
+    date: r[0],
+    p20: r[1],
+    p50: r[2],
+    p200: r[3],
+    n20: r[4],
+    n50: r[5],
+    n200: r[6],
   }));
 
-  const first20 = rows.find((r) => r.pct_above_20dma !== null)?.trade_date ?? null;
-  const first50 = rows.find((r) => r.pct_above_50dma !== null)?.trade_date ?? null;
-  const first200 = rows.find((r) => r.pct_above_200dma !== null)?.trade_date ?? null;
+  const first20 = history.find((r) => r[1] !== null)?.[0] ?? null;
+  const first50 = history.find((r) => r[2] !== null)?.[0] ?? null;
+  const first200 = history.find((r) => r[3] !== null)?.[0] ?? null;
 
   // 52-week highs/lows need a full 252-session window (valid starting at the 252nd session row).
-  const valid52 = rows.length >= 252 ? rows.slice(251) : [];
-  const net52 = valid52.map((r) => ({ date: r.trade_date, nh: r.nh_52w, nl: r.nl_52w }));
+  const valid52 = history.length >= 252 ? history.slice(251) : [];
+  const net52 = valid52.map((r) => ({ date: r[0], nh: r[7], nl: r[8] }));
 
   const regime = latest.regime_json;
   const trendChecks = regime?.trend_checks ?? [];
@@ -207,7 +255,6 @@ export function BreadthView({
     { label: "52 weeks", nh: latest.nh_52w, nl: latest.nl_52w },
   ];
 
-  const log = rows.slice(-15).reverse();
 
   return (
     <div className="space-y-5">
@@ -537,8 +584,8 @@ export function BreadthView({
           <div className="px-5 pb-4 pt-1">
             <p className="text-[10.5px] leading-relaxed text-subtle">
               {valid52.length > 0
-                ? `52-week highs/lows are valid from ${fmtDateIN(valid52[0].trade_date)} (${valid52.length} sessions so far) because the 252-session window must be full.`
-                : `Only ${rows.length} sessions are loaded; 52-week extremes need 252 sessions of history and will read zero until then.`}
+                ? `52-week highs/lows are valid from ${fmtDateIN(valid52[0][0])} (${valid52.length} sessions so far) because the 252-session window must be full.`
+                : `Only ${history.length} sessions are loaded; 52-week extremes need 252 sessions of history and will read zero until then.`}
             </p>
           </div>
         </Panel>
@@ -551,7 +598,7 @@ export function BreadthView({
           title="Net new 52-week highs vs lows"
           subtitle={
             valid52.length > 1
-              ? `Daily new 52-week highs (green) against new 52-week lows (red), with the net line. ${valid52.length} valid sessions from ${fmtDateIN(valid52[0].trade_date)}.`
+              ? `Daily new 52-week highs (green) against new 52-week lows (red), with the net line. ${valid52.length} valid sessions from ${fmtDateIN(valid52[0][0])}.`
               : "Not enough sessions yet for a 52-week window chart."
           }
           right={<FreshnessBadge status={breadthStatus} />}
@@ -562,7 +609,7 @@ export function BreadthView({
           ) : (
             <div className="flex h-[200px] items-center justify-center rounded-xl border border-dashed border-line px-4 text-center text-xs text-subtle">
               52-week highs and lows need 252 sessions of prior history. Currently loaded:{" "}
-              {rows.length} sessions.
+              {history.length} sessions.
             </div>
           )}
         </div>
@@ -875,10 +922,10 @@ export function BreadthView({
         />
         <div className="px-5 py-4">
           <BreadthHeatmap
-            rows={rows.slice(-125).map((r) => ({
-              trade_date: r.trade_date,
-              pct_above_50dma: r.pct_above_50dma,
-              n_elig_50dma: r.n_elig_50dma,
+            rows={history.slice(-125).map((r) => ({
+              trade_date: r[0],
+              pct_above_50dma: r[2],
+              n_elig_50dma: r[5],
             }))}
             maxCells={125}
           />
@@ -961,8 +1008,8 @@ export function BreadthView({
         </div>
         <ul className="mt-2.5 space-y-1.5 text-[11.5px] leading-relaxed text-muted">
           <li>
-            <span className="font-medium text-ink">History loaded:</span> {rows.length} sessions (
-            {fmtDateIN(rows[0].trade_date)} → {fmtDateIN(latest.trade_date)}). Formula version{" "}
+            <span className="font-medium text-ink">History loaded:</span> {history.length} sessions (
+            {fmtDateIN(history[0][0])} → {fmtDateIN(latest.trade_date)}). Formula version{" "}
             <code className="rounded bg-surface-muted px-1 py-0.5 text-[10.5px] text-ink">
               {latest.formula_version}
             </code>
@@ -978,7 +1025,7 @@ export function BreadthView({
           <li>
             <span className="font-medium text-ink">52-week windows:</span>{" "}
             {valid52.length > 0
-              ? `valid from ${fmtDateIN(valid52[0].trade_date)} (${valid52.length} sessions so far).`
+              ? `valid from ${fmtDateIN(valid52[0][0])} (${valid52.length} sessions so far).`
               : "require 252 sessions of history and are not yet available."}{" "}
             Inclusive high/low counts and 12M RS components are only meaningful once that window is
             full.

@@ -21,9 +21,11 @@ import { Panel } from "@/components/ui/Panel";
 import { Badge } from "@/components/ui/Badge";
 import { FreshnessBadge } from "@/components/ui/FreshnessBadge";
 import { Callout, DbDisconnected, EmptyState } from "@/components/ui/StateViews";
-import { DataPointsPanel } from "@/components/research/DataPointsPanel";
-import { MultibaggersView } from "@/components/research/MultibaggersView";
-import { ComebacksView } from "@/components/research/ComebacksView";
+import {
+  ComebacksViewLazy as ComebacksView,
+  DataPointsPanelLazy as DataPointsPanel,
+  MultibaggersViewLazy as MultibaggersView,
+} from "@/components/research/StudyViewsLazy";
 import { ThemesView } from "@/components/research/ThemesView";
 
 export const dynamic = "force-dynamic";
