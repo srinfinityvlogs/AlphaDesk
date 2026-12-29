@@ -471,6 +471,39 @@ class CorporateEvent(Base):
     )
 
 
+class Concall(Base):
+    """Earnings/investor conference call (Wave B3) from NSE corporate announcements.
+
+    One row per (stock, call_date): the schedule intimation, transcript,
+    presentation and recording filings for the same call arrive as separate
+    announcements days apart and are merged into this row as they appear.
+    ``summary_json`` is extractive by default (keyword-section quotes from the
+    transcript text, labelled as such); an LLM summariser can later overwrite
+    it with the same shape plus ``method: "llm"`` (see collectors/nse_concalls).
+    """
+
+    __tablename__ = "concalls"
+
+    concall_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.stock_id"), nullable=False)
+    call_date: Mapped[date] = mapped_column(Date, nullable=False)
+    call_time: Mapped[str | None] = mapped_column(String(16))  # "16:00 IST" when stated
+    quarter: Mapped[str | None] = mapped_column(String(16))  # e.g. "Q2 FY27"
+    title: Mapped[str | None] = mapped_column(Text)
+    transcript_url: Mapped[str | None] = mapped_column(Text)
+    presentation_url: Mapped[str | None] = mapped_column(Text)
+    recording_url: Mapped[str | None] = mapped_column(Text)
+    summary_json: Mapped[dict | None] = mapped_column(JSON)
+    source: Mapped[str] = mapped_column(String(32), default="NSE_ANNOUNCEMENTS", nullable=False)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("data_sources.source_id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("stock_id", "call_date", name="uq_concall_key"),
+        Index("ix_concalls_call_date", "call_date"),
+    )
+
+
 class SectorFundamentalsQuarterly(Base):
     """Sector revenue & profit aggregates (fund_v1.0) computed from reported results."""
 

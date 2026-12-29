@@ -45,6 +45,7 @@ REVALIDATE_COMMANDS = {
     "sync-flows",
     "backfill-fpi-sectors",
     "sync-fii-dii",
+    "sync-concalls",
     "import-fpi-sectors",
     "recompute-flows",
     "generate-report",
@@ -137,6 +138,14 @@ def _main() -> None:
     p_fii = sub.add_parser("sync-fii-dii", help="Sync NSE FII/DII provisional cash for the latest session (+ optional Upstox)")
     p_fii.add_argument("--refresh", action="store_true", help="Bypass the NSE JSON cache for today")
     p_fii.add_argument("--no-upstox", action="store_true", help="Do not call Upstox even if UPSTOX_ANALYTICS_TOKEN is set")
+
+    p_concalls = sub.add_parser(
+        "sync-concalls",
+        help="Sync earnings con-call schedules/transcripts/presentations/recordings from NSE announcements (fail-soft)",
+    )
+    p_concalls.add_argument("--days", type=int, default=45, help="Announcement lookback window in days (default: 45)")
+    p_concalls.add_argument("--end", type=str, default=None, help="Window end YYYY-MM-DD (default: today IST)")
+    p_concalls.add_argument("--no-summaries", action="store_true", help="Skip transcript PDF download + extractive summaries")
 
     p_ifpi = sub.add_parser(
         "import-fpi-sectors",
@@ -273,6 +282,7 @@ def _main() -> None:
             run_manual_fpi_import,
             run_manual_results_import,
             run_seed_master,
+            run_sync_concalls,
             run_sync_fii_dii,
             run_sync_flows,
             run_sync_index_history,
@@ -473,6 +483,15 @@ def _main() -> None:
             engine, settings, refresh=args.refresh, fetch_upstox=not args.no_upstox
         )
         print(f"NSE FII/DII: {fii}")
+
+    elif args.cmd == "sync-concalls":
+        init_schema(engine)
+        res = run_sync_concalls(
+            engine, settings, days=args.days,
+            end=date.fromisoformat(args.end) if args.end else None,
+            summarise=not args.no_summaries,
+        )
+        print(f"Con-calls: {res}")
 
     elif args.cmd == "import-fpi-sectors":
         init_schema(engine)

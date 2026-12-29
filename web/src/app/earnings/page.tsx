@@ -115,6 +115,12 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
               </span>
             </div>
             <span className="text-[10.5px] text-subtle">Fundamentals engine fund_v1.0 · EOD</span>
+            <a
+              href="/earnings/con-calls"
+              className="text-xs font-medium text-brand underline-offset-2 hover:underline"
+            >
+              Earnings con-calls →
+            </a>
           </>
         }
       />

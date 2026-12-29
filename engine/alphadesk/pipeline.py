@@ -52,6 +52,7 @@ from alphadesk.calendar_seed import is_nse_holiday_or_weekend, now_ist, seed_cal
 from alphadesk.collectors.amfi_import import import_amfi_file
 from alphadesk.collectors.http_client import PoliteHttpClient, SourceBlockedError, SourceNotFoundError
 from alphadesk.collectors.nse_bhavcopy import fetch_and_merge_daily_bhavcopy
+from alphadesk.collectors.nse_concalls import sync_concalls
 from alphadesk.collectors.nse_corporate_actions import sync_corporate_actions
 from alphadesk.collectors.nse_fii_dii import fetch_nse_fii_dii, fetch_upstox_cash
 from alphadesk.collectors.nse_indices import (
@@ -70,6 +71,7 @@ from alphadesk.collectors.nsdl_fpi import (
 from alphadesk.config import Settings
 from alphadesk.db import upsert_rows
 from alphadesk.models import (
+    Concall,
     CorporateAction,
     CorporateEvent,
     DailyPrice,
@@ -476,6 +478,15 @@ DEFAULT_DATA_SOURCES = [
         "classification": "B",
         "expected_schedule": "Trading days every 5 minutes 09:15–15:30 IST (optional local cron; 500 keys per request)",
         "terms_note": "Read-only full-market quote snapshots fetched with the owner's Upstox Analytics Token (personal use only). Up to 500 instrument keys per request, ~6 requests per sample; only aggregate breadth counters are stored — no per-stock ticks, depth or order data. Respect Upstox API rate limits and terms; revoke the token to stop access.",
+        "personal_only": True,
+    },
+    {
+        "code": "NSE_ANNOUNCEMENTS",
+        "name": "NSE Corporate Announcements — Con-Call Schedules, Transcripts, Presentations & Recordings",
+        "base_url": "https://www.nseindia.com/api/corporate-announcements",
+        "classification": "B",
+        "expected_schedule": "Daily (results season: several times a day)",
+        "terms_note": "SEBI LODR Regulation 30 filings via NSE's public announcements JSON; attachment PDFs on nsearchives. NSE terms restrict automated collection/redistribution — personal research use only, polite throttle, residential IP recommended. Summaries are extractive keyword quotes, not AI-generated.",
         "personal_only": True,
     },
     {
@@ -3740,3 +3751,52 @@ def run_manual_fpi_import(engine: Engine, settings: Settings, file_path: Any) ->
             _log_run_end(conn, run_id, t0, "FAILED", error_message=str(exc)[:1000])
             _refresh_fpi_sector_freshness(conn, settings, error=str(exc))
         raise
+
+
+def run_sync_concalls(
+    engine: Engine,
+    settings: Settings,
+    *,
+    days: int = 45,
+    end: date | None = None,
+    summarise: bool = True,
+) -> dict[str, Any]:
+    """Sync earnings con-calls from NSE announcements (Wave B3).
+
+    Fail-soft: a blocked/failed fetch logs the run, marks freshness
+    "Update Failed" and returns the error instead of raising, so a daily
+    chain is never broken by NSE WAF mood. Prior rows are kept.
+    """
+    end = end or now_ist().date()
+    start = end - timedelta(days=max(1, days))
+    with engine.begin() as conn:
+        seed_reference_tables(conn)
+        src = _get_source_id(conn, "NSE_ANNOUNCEMENTS")
+        run_id = _log_run_start(conn, src, "sync_concalls", end)
+    t0 = time.monotonic()
+    try:
+        client = _make_client(settings)
+        with engine.begin() as conn:
+            res = sync_concalls(conn, client, start, end,
+                                source_id=src, summarise=summarise)
+            total = int(conn.execute(select(func.count()).select_from(Concall)).scalar_one())
+            latest = conn.execute(select(func.max(Concall.call_date))).scalar_one_or_none()
+            _log_run_end(conn, run_id, t0, "SUCCESS",
+                         rows_in=res["filings_matched"], rows_upserted=res["calls_upserted"])
+            _update_freshness(
+                conn, "concalls", "Earnings Con-Calls (NSE announcements)", src,
+                "Current", "Daily", latest_data_date=latest, row_count=total,
+                details={k: res[k] for k in ("announcements_in", "filings_matched",
+                                              "summaries_created", "skipped_unknown_symbol")},
+                succeeded=True,
+            )
+        return {**res, "total_calls": total, "window": f"{start}..{end}"}
+    except Exception as exc:  # noqa: BLE001 - fail-soft by design
+        logger.exception("run_sync_concalls failed (keeping prior data)")
+        with engine.begin() as conn:
+            _log_run_end(conn, run_id, t0, "FAILED", error_message=str(exc)[:1000])
+            _update_freshness(
+                conn, "concalls", "Earnings Con-Calls (NSE announcements)", src,
+                "Update Failed", "Daily", details={"error": str(exc)[:500]},
+            )
+        return {"error": str(exc), "window": f"{start}..{end}"}
