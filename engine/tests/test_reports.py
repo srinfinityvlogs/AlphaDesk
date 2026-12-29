@@ -48,7 +48,7 @@ from alphadesk.models import (
     Stock,
 )
 from alphadesk.pipeline import seed_reference_tables
-from alphadesk.report_core import SECTOR_STRIP
+from alphadesk.report_core import CORE_INDEX_SYMBOLS, SECTOR_STRIP, load_index, load_indices
 from alphadesk.report_engine import _resolve_global_snapshot, generate_report
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -201,6 +201,35 @@ def test_fetch_rss_items_records_failures_without_raising() -> None:
     assert {f["id"] for f in res["failed"]} == {"bad_http", "boom"}
     assert len(res["items"]) == 2
     assert len(RSS_FEEDS) == 9
+
+
+def test_fetch_rss_items_preserves_feed_order_when_fetches_finish_out_of_order() -> None:
+    import time as _time
+
+    feeds = [
+        {"id": f"feed_{i}", "name": f"Feed {i}", "kind": "media", "section": "markets", "url": f"https://f{i}.test/rss"}
+        for i in range(5)
+    ]
+
+    class _Resp:
+        def __init__(self, content: bytes) -> None:
+            self.status_code = 200
+            self.content = content
+
+    def fake_get(url: str, headers: Any = None, timeout: Any = None, **kwargs: Any) -> Any:
+        idx = int(url.removeprefix("https://f").split(".")[0])
+        _time.sleep(0.05 * (len(feeds) - idx))  # earlier feeds finish last
+        body = (
+            f'<?xml version="1.0"?><rss version="2.0"><channel>'
+            f"<item><title>Headline {idx}</title><link>https://example.com/{idx}</link></item>"
+            f"</channel></rss>"
+        ).encode()
+        return _Resp(body)
+
+    res = fetch_rss_items(feeds=feeds, http_get=fake_get)
+    assert [f["id"] for f in res["feeds"]] == [f["id"] for f in feeds]
+    assert [i["title"] for i in res["items"]] == [f"Headline {i}" for i in range(5)]
+    assert res["failed"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +503,24 @@ def db():
     _seed_market_fixture(engine)
     settings = get_settings(db_override="sqlite://")
     return engine, settings
+
+
+def test_load_indices_matches_load_index_per_symbol(db) -> None:
+    engine, _settings = db
+    symbols = [*CORE_INDEX_SYMBOLS, "NO_SUCH_INDEX"]
+    with engine.connect() as conn:
+        batched = load_indices(conn, symbols, SESSION)
+        assert list(batched) == symbols  # input order preserved, missing symbol included
+        for symbol in symbols:
+            assert batched[symbol] == load_index(conn, symbol, SESSION)
+        assert batched["NO_SUCH_INDEX"] is None
+        # Per-symbol history limit is honoured by the batched query too.
+        limited = load_indices(conn, ["NIFTY_50", "NIFTY_BANK"], SESSION, limit=3)
+        assert limited["NIFTY_50"] == load_index(conn, "NIFTY_50", SESSION, limit=3)
+        assert len(limited["NIFTY_50"].history) == 3
+        # Nothing stored yet on/before an early date -> all None, as load_index returns.
+        assert load_indices(conn, symbols, date(2020, 1, 1)) == {s: None for s in symbols}
+        assert load_indices(conn, [], SESSION) == {}
 
 
 # ---------------------------------------------------------------------------

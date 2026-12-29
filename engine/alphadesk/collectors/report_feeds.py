@@ -16,8 +16,8 @@ import html
 import logging
 import os
 import re
-import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable
@@ -210,7 +210,7 @@ def fetch_global_snapshot(now: datetime | None = None) -> dict[str, Any]:
             progress=False,
             auto_adjust=False,
             group_by="ticker",
-            threads=False,
+            threads=True,
         )
     except Exception as exc:  # noqa: BLE001 - network / parser failures degrade honestly
         base["error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
@@ -270,7 +270,7 @@ def fetch_prelim_index_quotes(
             progress=False,
             auto_adjust=False,
             group_by="ticker",
-            threads=False,
+            threads=True,
         )
     except Exception as exc:  # noqa: BLE001
         out["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -401,17 +401,23 @@ def fetch_rss_items(
     feeds: list[dict[str, str]] | None = None,
     http_get: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Fetch all configured RSS feeds politely. Never raises; failed feeds are recorded."""
+    """Fetch all configured RSS feeds concurrently. Never raises; failed feeds are recorded.
+
+    Each feed is fetched in its own thread (capped at 6 workers for politeness, replacing the
+    old sequential 0.12s stagger) with the same per-feed timeout and failure isolation as
+    before. Results are collected in the original feed order, so ``items``, ``feeds`` and
+    ``failed`` ordering is identical to the sequential implementation. ``requests.get`` is
+    safe to call from multiple threads (it builds a fresh session per call); no shared
+    session or DB state is touched here.
+    """
     now = now or now_ist()
     feeds = feeds if feeds is not None else RSS_FEEDS
     get = http_get or requests.get
     headers = {"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/xml, text/xml, */*"}
-    items: list[dict[str, Any]] = []
-    feed_status: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
-    for idx, feed in enumerate(feeds):
-        if idx:
-            time.sleep(0.12)
+
+    def _fetch_one(
+        feed: dict[str, str],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
         rec: dict[str, Any] = {
             "id": feed["id"],
             "name": feed["name"],
@@ -423,7 +429,7 @@ def fetch_rss_items(
             "error": None,
         }
         try:
-            kwargs: dict[str, Any] = {"headers": headers, "timeout": timeout_s}
+            kwargs: dict[str, Any] = {"headers": dict(headers), "timeout": timeout_s}
             if get is requests.get:
                 kwargs["verify"] = VERIFY_TLS
             try:
@@ -435,17 +441,30 @@ def fetch_rss_items(
             if getattr(resp, "status_code", 0) != 200:
                 raise RuntimeError(f"HTTP {getattr(resp, 'status_code', '?')}")
             parsed = parse_rss_bytes(resp.content, feed, max_items=max_items_per_feed)
-            items.extend(parsed)
             rec["count"] = len(parsed)
             if not parsed:
                 rec["status"] = "failed"
                 rec["error"] = "no RSS items parsed"
-                failed.append({"id": feed["id"], "name": feed["name"], "error": rec["error"]})
+                return rec, parsed, {"id": feed["id"], "name": feed["name"], "error": rec["error"]}
+            return rec, parsed, None
         except Exception as exc:  # noqa: BLE001 - network failures are reported, not raised
             rec["status"] = "failed"
             rec["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
-            failed.append({"id": feed["id"], "name": feed["name"], "error": rec["error"]})
-        feed_status.append(rec)
+            return rec, [], {"id": feed["id"], "name": feed["name"], "error": rec["error"]}
+
+    items: list[dict[str, Any]] = []
+    feed_status: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    if feeds:
+        with ThreadPoolExecutor(max_workers=min(6, len(feeds))) as pool:
+            futures = [pool.submit(_fetch_one, feed) for feed in feeds]
+            # Collect in submission (original feed) order, not completion order.
+            for future in futures:
+                rec, parsed, failure = future.result()
+                items.extend(parsed)
+                if failure is not None:
+                    failed.append(failure)
+                feed_status.append(rec)
     return {
         "fetched_at": now.isoformat(),
         "source": "RSS feeds (headlines link out only)",

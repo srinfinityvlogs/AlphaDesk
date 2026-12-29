@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -325,33 +326,8 @@ def latest_trading_day_on_or_before(conn: Connection, d: date) -> date | None:
 # ---------------------------------------------------------------------------
 
 
-def load_index(conn: Connection, symbol: str, up_to: date, limit: int = 260) -> IndexInfo | None:
-    meta = conn.execute(
-        select(IndexMaster.index_id, IndexMaster.name).where(IndexMaster.symbol == symbol)
-    ).one_or_none()
-    if meta is None:
-        return None
-    rows = (
-        conn.execute(
-            select(
-                IndexDaily.trade_date,
-                IndexDaily.open,
-                IndexDaily.high,
-                IndexDaily.low,
-                IndexDaily.close,
-                IndexDaily.points_change,
-                IndexDaily.pct_change,
-                IndexDaily.pe_ratio,
-                IndexDaily.pb_ratio,
-                IndexDaily.div_yield,
-            )
-            .where(IndexDaily.index_id == meta.index_id, IndexDaily.trade_date <= up_to, IndexDaily.close.isnot(None))
-            .order_by(IndexDaily.trade_date.desc())
-            .limit(limit)
-        )
-        .mappings()
-        .all()
-    )
+def _index_info_from_rows(symbol: str, name: str, rows: list[Any]) -> IndexInfo | None:
+    """Build an IndexInfo from daily rows ordered newest-first (empty -> None)."""
     if not rows:
         return None
     latest = rows[0]
@@ -366,7 +342,7 @@ def load_index(conn: Connection, symbol: str, up_to: date, limit: int = 260) -> 
     history = [(r["trade_date"], float(r["close"])) for r in reversed(rows) if r["close"] is not None]
     return IndexInfo(
         symbol=symbol,
-        name=meta.name,
+        name=name,
         trade_date=latest["trade_date"],
         open=latest["open"],
         high=latest["high"],
@@ -380,6 +356,87 @@ def load_index(conn: Connection, symbol: str, up_to: date, limit: int = 260) -> 
         prev_close=prev_close,
         history=history,
     )
+
+
+_INDEX_DAILY_COLUMNS = (
+    IndexDaily.trade_date,
+    IndexDaily.open,
+    IndexDaily.high,
+    IndexDaily.low,
+    IndexDaily.close,
+    IndexDaily.points_change,
+    IndexDaily.pct_change,
+    IndexDaily.pe_ratio,
+    IndexDaily.pb_ratio,
+    IndexDaily.div_yield,
+)
+
+
+def load_index(conn: Connection, symbol: str, up_to: date, limit: int = 260) -> IndexInfo | None:
+    meta = conn.execute(
+        select(IndexMaster.index_id, IndexMaster.name).where(IndexMaster.symbol == symbol)
+    ).one_or_none()
+    if meta is None:
+        return None
+    rows = (
+        conn.execute(
+            select(*_INDEX_DAILY_COLUMNS)
+            .where(IndexDaily.index_id == meta.index_id, IndexDaily.trade_date <= up_to, IndexDaily.close.isnot(None))
+            .order_by(IndexDaily.trade_date.desc())
+            .limit(limit)
+        )
+        .mappings()
+        .all()
+    )
+    return _index_info_from_rows(symbol, meta.name, list(rows))
+
+
+def load_indices(
+    conn: Connection, symbols: Iterable[str], up_to: date, limit: int = 260
+) -> dict[str, IndexInfo | None]:
+    """Batched equivalent of calling :func:`load_index` once per symbol.
+
+    One query for all symbols (``IN`` clause + ``row_number()`` window to keep the latest
+    ``limit`` rows per index, portable across Postgres & SQLite) instead of two queries per
+    symbol. The returned dict preserves the input symbol order; a symbol with no master row
+    or no daily rows up to ``up_to`` maps to ``None``, exactly as ``load_index`` returns.
+    """
+    result: dict[str, IndexInfo | None] = {symbol: None for symbol in symbols}
+    if not result:
+        return result
+    ranked = (
+        select(
+            IndexMaster.symbol,
+            IndexMaster.name,
+            *_INDEX_DAILY_COLUMNS,
+            func.row_number()
+            .over(partition_by=IndexDaily.index_id, order_by=IndexDaily.trade_date.desc())
+            .label("rn"),
+        )
+        .join(IndexDaily, IndexDaily.index_id == IndexMaster.index_id)
+        .where(
+            IndexMaster.symbol.in_(list(result)),
+            IndexDaily.trade_date <= up_to,
+            IndexDaily.close.isnot(None),
+        )
+        .subquery()
+    )
+    rows = (
+        conn.execute(
+            select(ranked)
+            .where(ranked.c.rn <= limit)
+            .order_by(ranked.c.symbol, ranked.c.trade_date.desc())
+        )
+        .mappings()
+        .all()
+    )
+    grouped: dict[str, tuple[str, list[Any]]] = {}
+    for row in rows:
+        name, symbol_rows = grouped.setdefault(row["symbol"], (row["name"], []))
+        symbol_rows.append(row)
+    for symbol, (name, symbol_rows) in grouped.items():
+        result[symbol] = _index_info_from_rows(symbol, name, symbol_rows)
+    return result
 
 
 def load_breadth(conn: Connection, up_to: date) -> dict[str, Any] | None:
@@ -721,8 +778,7 @@ def collect_report_data(
         news=news or {"items": [], "feeds": [], "failed": [], "fetched_at": None},
     )
     up_to = expected_session
-    for symbol in CORE_INDEX_SYMBOLS:
-        data.indices[symbol] = load_index(conn, symbol, up_to)
+    data.indices = load_indices(conn, CORE_INDEX_SYMBOLS, up_to)
     data.breadth = load_breadth(conn, up_to)
     data.sectors = load_sectors(conn, up_to)
     data.movers = load_movers(conn, expected_session)

@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -391,24 +392,38 @@ def generate_report(
 
     try:
         # ---- External context (outside any DB transaction) --------------------------------
-        global_snapshot = _resolve_global_snapshot(now=now, fetch_global=fetch_global, fallback=fallback)
-        prelim_quotes: dict[str, Any] | None = None
-        if need_prelim_quotes:
-            prelim_quotes = fetch_prelim_index_quotes(rdate.isoformat(), now)
-        news: dict[str, Any]
-        if fetch_rss:
-            try:
-                news = fetch_rss_items(now, max_items_per_feed=cfg.rss_items_per_feed)
-            except Exception as exc:  # noqa: BLE001 - fetcher should not raise; stay defensive
-                news = {
-                    "fetched_at": now.isoformat(),
-                    "source": "RSS feeds (headlines link out only)",
-                    "items": [],
-                    "feeds": [],
-                    "failed": [{"id": "rss", "name": "All RSS feeds", "error": f"{type(exc).__name__}: {str(exc)[:200]}"}],
-                }
-        else:
-            news = {"items": [], "feeds": [], "failed": [], "fetched_at": None}
+        # The three external fetches are independent, so run them concurrently. None of them
+        # touches the DB connection (the fallback snapshot was already read above), so no
+        # SQLAlchemy session/connection is shared across threads. Results are collected in
+        # the original sequential order with the original error handling: the global resolver
+        # and the RSS fetch degrade to structured failures, while a prelim-quote failure
+        # still propagates (and takes precedence over an RSS failure, as before).
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            global_future = pool.submit(
+                _resolve_global_snapshot, now=now, fetch_global=fetch_global, fallback=fallback
+            )
+            prelim_future = (
+                pool.submit(fetch_prelim_index_quotes, rdate.isoformat(), now) if need_prelim_quotes else None
+            )
+            rss_future = (
+                pool.submit(fetch_rss_items, now, max_items_per_feed=cfg.rss_items_per_feed) if fetch_rss else None
+            )
+            global_snapshot = global_future.result()
+            prelim_quotes: dict[str, Any] | None = prelim_future.result() if prelim_future is not None else None
+            news: dict[str, Any]
+            if rss_future is not None:
+                try:
+                    news = rss_future.result()
+                except Exception as exc:  # noqa: BLE001 - fetcher should not raise; stay defensive
+                    news = {
+                        "fetched_at": now.isoformat(),
+                        "source": "RSS feeds (headlines link out only)",
+                        "items": [],
+                        "feeds": [],
+                        "failed": [{"id": "rss", "name": "All RSS feeds", "error": f"{type(exc).__name__}: {str(exc)[:200]}"}],
+                    }
+            else:
+                news = {"items": [], "feeds": [], "failed": [], "fetched_at": None}
 
         # ---- Assemble + persist ------------------------------------------------------------
         with engine.begin() as conn:

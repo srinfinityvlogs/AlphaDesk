@@ -512,6 +512,60 @@ def test_manual_import_recompute_and_backtest_sqlite(tmp_path: Path) -> None:
         assert fr_cash.row_count == 0
 
 
+def test_recompute_flow_derivatives_bulk_update_sqlite() -> None:
+    """Derived columns are written with one executemany UPDATE by composite PK,
+    not one UPDATE per sector-period row; empty table is a no-op."""
+    from sqlalchemy import event
+
+    engine = build_engine("sqlite://")
+    init_schema(engine)
+    settings = get_settings(db_override="sqlite://")
+
+    empty = recompute_flow_derivatives(engine, settings, refresh_freshness=False)
+    assert empty["periods"] == 0
+    assert empty["updated"] == 0
+
+    now = datetime(2027, 1, 1, tzinfo=IST)
+    seed = [
+        {"period_end": date(2026, 11, 30), "period_start": date(2026, 11, 16),
+         "sector_name": "Information Technology", "row_type": "SECTOR",
+         "display_order": 0, "net_equity_cr": 2000.0, "updated_at": now},
+        {"period_end": date(2026, 12, 15), "period_start": date(2026, 12, 1),
+         "sector_name": "Information Technology", "row_type": "SECTOR",
+         "display_order": 0, "net_equity_cr": 2500.0, "updated_at": now},
+        {"period_end": date(2026, 11, 30), "period_start": date(2026, 11, 16),
+         "sector_name": "Grand Total", "row_type": "TOTAL",
+         "display_order": 99, "net_equity_cr": 2000.0, "updated_at": now},
+        {"period_end": date(2026, 12, 15), "period_start": date(2026, 12, 1),
+         "sector_name": "Grand Total", "row_type": "TOTAL",
+         "display_order": 99, "net_equity_cr": 2500.0, "updated_at": now},
+    ]
+    with engine.begin() as conn:
+        conn.execute(FpiSectorFlow.__table__.insert(), seed)
+
+    update_calls: list[bool] = []
+
+    def _count_updates(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        if statement.lstrip().upper().startswith("UPDATE FPI_SECTOR_FLOWS"):
+            update_calls.append(bool(executemany))
+
+    event.listen(engine, "before_cursor_execute", _count_updates)
+    try:
+        res = recompute_flow_derivatives(engine, settings, refresh_freshness=False)
+    finally:
+        event.remove(engine, "before_cursor_execute", _count_updates)
+
+    assert res["updated"] == 4
+    assert update_calls == [True]  # single executemany, not 4 round-trips
+    with Session(engine) as session:
+        by = {(r.period_end, r.sector_name): r for r in session.execute(select(FpiSectorFlow)).scalars()}
+        assert (by[(date(2026, 11, 30), "Information Technology")].equity_streak_len,
+                by[(date(2026, 11, 30), "Information Technology")].equity_streak_dir) == (1, 1)
+        assert (by[(date(2026, 12, 15), "Information Technology")].equity_streak_len,
+                by[(date(2026, 12, 15), "Information Technology")].equity_streak_dir) == (2, 1)
+        assert all(r.equity_streak_len is None for r in by.values() if r.row_type != "SECTOR")
+
+
 def test_manual_import_validation_and_idempotency_sqlite(tmp_path: Path) -> None:
     engine = build_engine("sqlite://")
     init_schema(engine)

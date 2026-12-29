@@ -1420,15 +1420,27 @@ def recompute_all_indicators_and_breadth(
     ``INCREMENTAL_WINDOW_SESSIONS`` rows, seed all-time aggregates from SQL,
     and upsert only the last ``write_sessions`` sessions (default
     max(5, new_sessions + 2)). ``full=True`` restores the historical
-    load-everything / rewrite-hot-window behavior exactly.
+    load-everything behavior exactly: indicators rewritten for the hot
+    window (``indicator_hot_sessions``), breadth/sectors for all sessions.
     """
     if write_sessions is None:
         write_sessions = max(INCREMENTAL_MIN_WRITE_SESSIONS, new_sessions + 2)
-    print(
-        f"  [recompute] mode={'full' if full else 'incremental'} "
-        f"window_sessions={INCREMENTAL_WINDOW_SESSIONS} write_sessions={write_sessions}",
-        flush=True,
-    )
+    if full:
+        # write_sessions/window only apply to incremental; full loads all
+        # history and rewrites breadth/sectors entirely (indicators stay
+        # capped at the hot window), so don't print the incremental values.
+        print(
+            "  [recompute] mode=full window_sessions=all "
+            f"write=indicators hot-window({settings.breadth.indicator_hot_sessions} sessions) "
+            "breadth+sectors=all",
+            flush=True,
+        )
+    else:
+        print(
+            "  [recompute] mode=incremental "
+            f"window_sessions={INCREMENTAL_WINDOW_SESSIONS} write_sessions={write_sessions}",
+            flush=True,
+        )
     t0 = time.monotonic()
     with engine.begin() as conn:
         src_calc = _get_source_id(conn, "ALPHADESK_BREADTH_ENGINE")
@@ -3020,24 +3032,16 @@ def recompute_flow_derivatives(
         )
 
     if updates:
-        # Portable bulk UPDATE by primary key: ORM-enabled bulk update on Postgres/SQLite,
-        # explicit WHERE for SQLite < 3.33 (executemany UPDATE ... WHERE is supported by SQLAlchemy).
-        with engine.begin() as conn:
-            for chunk_start in range(0, len(updates), 500):
-                chunk = updates[chunk_start : chunk_start + 500]
-                for item in chunk:
-                    conn.execute(
-                        update(FpiSectorFlow)
-                        .where(
-                            FpiSectorFlow.period_end == item["period_end"],
-                            FpiSectorFlow.sector_name == item["sector_name"],
-                        )
-                        .values(
-                            equity_streak_len=item["equity_streak_len"],
-                            equity_streak_dir=item["equity_streak_dir"],
-                            cum_6m_net_equity_cr=item["cum_6m_net_equity_cr"],
-                        )
-                    )
+        # ORM bulk UPDATE by primary key (composite period_end + sector_name),
+        # mirroring recompute_result_derivatives: one executemany
+        # instead of one UPDATE round-trip per sector-period row (~550 to
+        # Neon). Core connection.execute would treat the list as a plain
+        # executemany SET without a WHERE clause.
+        from sqlalchemy.orm import Session
+
+        with Session(engine) as session:
+            session.execute(update(FpiSectorFlow), updates)
+            session.commit()
 
     with engine.begin() as conn:
         conn.execute(delete(FpiSectorBacktest))

@@ -5,57 +5,16 @@ from __future__ import annotations
 import argparse
 import logging
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func, select
+from alphadesk.config import IST, get_settings
 
-from alphadesk.calendar_seed import now_ist
-from alphadesk.config import get_settings
-from alphadesk.db import build_engine, init_schema
-from alphadesk.models import (
-    CorporateEvent,
-    DailyPrice,
-    DatasetFreshness,
-    FinancialResult,
-    FpiSectorBacktest,
-    FpiSectorFlow,
-    IndexDaily,
-    IndexRrgDaily,
-    InstitutionalFlowDaily,
-    IntradayBreadthSnapshot,
-    JournalEntry,
-    MarketBreadthDaily,
-    Report,
-    ResearchStudy,
-    ScreenerPreset,
-    SectorFundamentalsQuarterly,
-    SectorMetricsDaily,
-    Stock,
-    ThemeBasket,
-    Watchlist,
-)
-from alphadesk.report_engine import generate_report
-from alphadesk.research.archive import backfill_history
-from alphadesk.pipeline import (
-    ingest_single_trading_day,
-    recompute_all_indicators_and_breadth,
-    recompute_flow_derivatives,
-    recompute_result_derivatives,
-    recompute_sector_fundamentals,
-    recompute_sector_intelligence,
-    run_amfi_import,
-    run_backfill,
-    run_manual_fpi_import,
-    run_manual_results_import,
-    run_seed_master,
-    run_sync_fii_dii,
-    run_sync_flows,
-    run_sync_index_history,
-    run_sync_nsdl_fpi,
-    run_yahoo_results_import,
-    seed_reference_tables,
-)
+
+def now_ist() -> datetime:
+    """Current time in IST (mirrors calendar_seed.now_ist without its DB imports)."""
+    return datetime.now(tz=IST)
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -264,12 +223,56 @@ def main() -> None:
             raise SystemExit(1)
         return
 
+    if args.cmd == "test-telegram":
+        from alphadesk.ops.health import test_telegram
+
+        res = test_telegram(settings, message=args.message)
+        print(f"Telegram test: {res}")
+        if not res.get("sent"):
+            raise SystemExit(1)
+        return
+
     should_revalidate = args.cmd in REVALIDATE_COMMANDS
     db_url = settings.require_database_url()
+
+    # Lazy imports: pipeline pulls in pandas + collectors, report_engine pulls
+    # in yfinance/RSS, models/sqlalchemy only needed for health. Light commands
+    # (health, revalidate-web, test-telegram) must not pay those import costs.
+    from alphadesk.db import build_engine, init_schema
+
     engine = build_engine(db_url)
 
+    if args.cmd not in ("health", "run-studies", "backfill-history", "alert-health",
+                        "intraday-breadth", "backup", "restore"):
+        from alphadesk.pipeline import (  # noqa: F401
+            ingest_single_trading_day,
+            recompute_all_indicators_and_breadth,
+            recompute_flow_derivatives,
+            recompute_result_derivatives,
+            recompute_sector_fundamentals,
+            recompute_sector_intelligence,
+            run_amfi_import,
+            run_backfill,
+            run_manual_fpi_import,
+            run_manual_results_import,
+            run_seed_master,
+            run_sync_fii_dii,
+            run_sync_flows,
+            run_sync_index_history,
+            run_sync_nsdl_fpi,
+            run_yahoo_results_import,
+            seed_reference_tables,
+        )
+    if args.cmd == "generate-report":
+        from alphadesk.report_engine import generate_report
+    if args.cmd == "backfill-history":
+        from alphadesk.research.archive import backfill_history
+    if args.cmd in ("alert-health", "backup"):
+        # These seed reference tables but don't otherwise need the pipeline.
+        from alphadesk.pipeline import seed_reference_tables  # noqa: F811
+
     if args.cmd == "init-db":
-        init_schema(engine)
+        init_schema(engine, force=True)
         with engine.begin() as conn:
             res = seed_reference_tables(conn)
         print(f"Schema initialized successfully. Seeded: {res}")
@@ -280,7 +283,7 @@ def main() -> None:
         print("Equity master and Nifty index constituents synced.")
 
     elif args.cmd == "backfill":
-        init_schema(engine)
+        init_schema(engine, force=True)
         with engine.begin() as conn:
             seed_reference_tables(conn)
         end_dt = date.fromisoformat(args.end) if args.end else now_ist().date()
@@ -567,14 +570,6 @@ def main() -> None:
                 break
             time.sleep(interval_s)
 
-    elif args.cmd == "test-telegram":
-        from alphadesk.ops.health import test_telegram
-
-        res = test_telegram(settings, message=args.message)
-        print(f"Telegram test: {res}")
-        if not res.get("sent"):
-            raise SystemExit(1)
-
     elif args.cmd == "backup":
         from alphadesk.ops.backup import backup_database
 
@@ -606,6 +601,31 @@ def main() -> None:
         )
 
     elif args.cmd == "health":
+        from sqlalchemy import func, select
+
+        from alphadesk.models import (
+            CorporateEvent,
+            DailyPrice,
+            DatasetFreshness,
+            FinancialResult,
+            FpiSectorBacktest,
+            FpiSectorFlow,
+            IndexDaily,
+            IndexRrgDaily,
+            InstitutionalFlowDaily,
+            IntradayBreadthSnapshot,
+            JournalEntry,
+            MarketBreadthDaily,
+            Report,
+            ResearchStudy,
+            ScreenerPreset,
+            SectorFundamentalsQuarterly,
+            SectorMetricsDaily,
+            Stock,
+            ThemeBasket,
+            Watchlist,
+        )
+
         with engine.connect() as conn:
             print("=== AlphaDesk DB Summary ===")
             for label, tbl in [
