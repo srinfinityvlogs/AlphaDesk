@@ -44,7 +44,7 @@ from alphadesk.calcs.sectors import (
     SECTOR_INDEX_LINKS,
     TIMEFRAMES,
     add_rank_positions_and_shift,
-    compute_rrg_series,
+    compute_rrg_batch,
     compute_sector_composites,
     to_db_record,
 )
@@ -1230,57 +1230,48 @@ def recompute_sector_intelligence(
             flush=True,
         )
 
-        composite_by_sector: dict[int, pd.DataFrame] = {}
-        for sid, g in composites.groupby("sector_id", sort=True):
-            cg = g.sort_values("trade_date").set_index(pd.to_datetime(g["trade_date"]))
-            composite_by_sector[int(sid)] = cg
-
-        metric_rows: list[dict[str, Any]] = []
-        for sid, comp in composite_by_sector.items():
-            entity_close = comp["close"].astype("float64")
-            for bench_symbol in cfg.benchmarks:
-                bench_series = bench_series_by_symbol.get(bench_symbol)
-                bench_id = symbol_to_id.get(bench_symbol)
-                if bench_series is None or bench_id is None or len(bench_series) < 2:
+        # Batched RRG: one matrix computation per (benchmark, timeframe) for
+        # all sectors, filtered to the write/rank-buffer window before any
+        # row materialisation (was 22x5x2 series computations + iterrows over
+        # the full calendar).
+        comp_close_mat = composites.pivot_table(
+            index="trade_date", columns="sector_id", values="close", aggfunc="last"
+        )
+        comp_close_mat.index = pd.to_datetime(comp_close_mat.index).normalize()
+        comp_fields = composites.set_index(["sector_id", "trade_date"])[
+            [
+                "ret_1d", "ret_4w", "pct_above_50dma", "advances", "declines",
+                "unchanged", "eligible_50dma", "members", "strongest_symbol",
+                "strongest_ret_1d",
+            ]
+        ]
+        metric_frames: list[pd.DataFrame] = []
+        for bench_symbol in cfg.benchmarks:
+            bench_series = bench_series_by_symbol.get(bench_symbol)
+            bench_id = symbol_to_id.get(bench_symbol)
+            if bench_series is None or bench_id is None or len(bench_series) < 2:
+                continue
+            for tf in TIMEFRAMES:
+                rrg = compute_rrg_batch(comp_close_mat, bench_series, tf)
+                if rrg.empty:
                     continue
-                for tf in TIMEFRAMES:
-                    rrg = compute_rrg_series(entity_close, bench_series, tf)
-                    if rrg.empty:
-                        continue
-                    for ts, r in rrg.iterrows():
-                        if ts not in comp.index:
-                            continue
-                        _ts_date = ts.date() if hasattr(ts, "date") else ts
-                        if tf == "daily" and _ts_date < rank_buffer_start:
-                            continue
-                        if tf == "weekly" and _ts_date < write_start - timedelta(days=7):
-                            continue
-                        c = comp.loc[ts]
-                        metric_rows.append(
-                            {
-                                "sector_id": sid,
-                                "trade_date": ts.date() if hasattr(ts, "date") else ts,
-                                "benchmark_index_id": int(bench_id),
-                                "timeframe": tf,
-                                "rs": r["rs"],
-                                "rs_ratio": r["rs_ratio"],
-                                "rs_momentum": r["rs_momentum"],
-                                "quadrant": r["quadrant"] if isinstance(r["quadrant"], str) else None,
-                                "ret_1d": c["ret_1d"],
-                                "ret_4w": c["ret_4w"],
-                                "pct_above_50dma": c["pct_above_50dma"],
-                                "advances": c["advances"],
-                                "declines": c["declines"],
-                                "unchanged": c["unchanged"],
-                                "eligible_50dma": c["eligible_50dma"],
-                                "members": c["members"],
-                                "strongest_symbol": c["strongest_symbol"]
-                                if isinstance(c["strongest_symbol"], str)
-                                else None,
-                                "strongest_ret_1d": c["strongest_ret_1d"],
-                                "formula_version": cfg.formula_version,
-                            }
-                        )
+                if tf == "daily":
+                    rrg = rrg[rrg["trade_date"] >= rank_buffer_start]
+                else:
+                    rrg = rrg[rrg["trade_date"] >= write_start - timedelta(days=7)]
+                if rrg.empty:
+                    continue
+                rrg = rrg.rename(columns={"entity_id": "sector_id"})
+                rrg["benchmark_index_id"] = int(bench_id)
+                rrg["timeframe"] = tf
+                rrg = rrg.join(comp_fields, on=["sector_id", "trade_date"])
+                rrg["formula_version"] = cfg.formula_version
+                metric_frames.append(rrg)
+        metric_rows: list[dict[str, Any]] = (
+            pd.concat(metric_frames, ignore_index=True).to_dict(orient="records")
+            if metric_frames
+            else []
+        )
 
         int_cols = (
             "sector_id",
@@ -1329,40 +1320,40 @@ def recompute_sector_intelligence(
         bench_cal_by_symbol = {
             sym: s[s.index.isin(calendar_set)] for sym, s in bench_series_by_symbol.items()
         }
-        index_records: list[dict[str, Any]] = []
-        for idx_id in rrg_entity_ids:
-            entity_series = series_by_index.get(idx_id)
-            if entity_series is None or len(entity_series) < 2:
-                continue
-            entity_cal = entity_series[entity_series.index.isin(calendar_set)]
-            if len(entity_cal) < 2:
-                continue
+        # Batched index RRG, same pattern as sector metrics above.
+        index_close_mat = pd.DataFrame(
+            {
+                idx_id: series_by_index[idx_id]
+                for idx_id in rrg_entity_ids
+                if idx_id in series_by_index and len(series_by_index[idx_id]) >= 2
+            }
+        ).reindex(calendar_set)
+        index_frames: list[pd.DataFrame] = []
+        if not index_close_mat.empty:
             for bench_symbol in cfg.benchmarks:
                 bench_series = bench_cal_by_symbol.get(bench_symbol)
                 bench_id = symbol_to_id.get(bench_symbol)
                 if bench_series is None or bench_id is None or len(bench_series) < 2:
                     continue
                 for tf in TIMEFRAMES:
-                    rrg = compute_rrg_series(entity_cal, bench_series, tf)
+                    rrg = compute_rrg_batch(index_close_mat, bench_series, tf)
                     if rrg.empty:
                         continue
-                    for ts, r in rrg.iterrows():
-                        _ts_date = ts.date() if hasattr(ts, "date") else ts
-                        if not full and _ts_date < write_start - timedelta(days=7):
-                            continue
-                        index_records.append(
-                            {
-                                "index_id": int(idx_id),
-                                "trade_date": ts.date() if hasattr(ts, "date") else ts,
-                                "benchmark_index_id": int(bench_id),
-                                "timeframe": tf,
-                                "rs": r["rs"],
-                                "rs_ratio": r["rs_ratio"],
-                                "rs_momentum": r["rs_momentum"],
-                                "quadrant": r["quadrant"] if isinstance(r["quadrant"], str) else None,
-                                "formula_version": cfg.formula_version,
-                            }
-                        )
+                    if not full:
+                        rrg = rrg[rrg["trade_date"] >= write_start - timedelta(days=7)]
+                    if rrg.empty:
+                        continue
+                    rrg = rrg.rename(columns={"entity_id": "index_id"})
+                    rrg["benchmark_index_id"] = int(bench_id)
+                    rrg["timeframe"] = tf
+                    rrg["formula_version"] = cfg.formula_version
+                    index_frames.append(rrg)
+        index_records: list[dict[str, Any]] = (
+            pd.concat(index_frames, ignore_index=True).to_dict(orient="records")
+            if index_frames
+            else []
+        )
+
         idx_int_cols = ("index_id", "benchmark_index_id")
         idx_float_cols = ("rs", "rs_ratio", "rs_momentum")
         index_records = [
@@ -1484,6 +1475,22 @@ def recompute_sector_intelligence(
         raise
 
 
+def _ca_post_move_overlap(ca_ex_by_stock, filed_rows) -> bool:
+    """True if a CA restatement can change a stored post-result move.
+
+    Post-move is an adjacent-session adj-close ratio, so a split/bonus
+    restatement only matters when the ex-date falls inside the move window
+    around a filing (conservatively, filed within 10 days of ex-date).
+    """
+    for sid, filed_at in filed_rows:
+        fdate = filed_at.date() if isinstance(filed_at, datetime) else filed_at
+        if fdate is None:
+            continue
+        if any(abs((fdate - ex).days) <= 10 for ex in ca_ex_by_stock.get(int(sid), [])):
+            return True
+    return False
+
+
 def recompute_all_indicators_and_breadth(
     engine: Engine,
     settings: Settings,
@@ -1529,6 +1536,7 @@ def recompute_all_indicators_and_breadth(
 
         ath_seed: dict[int, tuple[float, int, int]] = {}
         ca_affected_stocks: set[int] = set()
+        ca_ex_by_stock: dict[int, list[date]] = {}
         ca_earliest_ex: date | None = None
         _t = time.monotonic()
         with engine.connect() as conn:
@@ -1554,6 +1562,8 @@ def recompute_all_indicators_and_breadth(
                         )
                     ).all()
                     ca_affected_stocks = {int(r[0]) for r in _ca_rows}
+                    for _sid, _ex in _ca_rows:
+                        ca_ex_by_stock.setdefault(int(_sid), []).append(_ex)
                     if _ca_rows:
                         ca_earliest_ex = min(r[1] for r in _ca_rows)
                         print(
@@ -1826,11 +1836,12 @@ def recompute_all_indicators_and_breadth(
             # Skip the chained fundamentals recompute when nothing it depends
             # on changed since the last successful breadth recompute: no
             # result rows updated, no recent filing still awaiting its
-            # post-result move, and no corporate-action restatement.
+            # post-result move, and no corporate-action restatement overlapping
+            # a filed result's post-move window (see _ca_overlap below).
             # Sector-mapping changes (seed-master) are not detectable here;
             # `recompute-fundamentals` / `recompute --full` force it.
             _skip_fundamentals = False
-            if not full and not ca_affected_stocks:
+            if not full:
                 with engine.connect() as _conn:
                     _prev_ok = _conn.execute(
                         select(IngestionRun.finished_at)
@@ -1862,7 +1873,25 @@ def recompute_all_indicators_and_breadth(
                                 )
                             ).scalar_one()
                         )
-                        _skip_fundamentals = _new_results == 0 and _pending_moves == 0
+                        # Corporate-action restatement only affects fundamentals
+                        # via post-result moves (adjacent-session adj-close
+                        # ratio): it matters only when a CA stock has a filed
+                        # result whose move window straddles the ex-date.
+                        # YoY/OPM and sector aggregates are price-independent.
+                        _ca_overlap = 0
+                        if ca_ex_by_stock:
+                            _filed = _conn.execute(
+                                select(FinancialResult.stock_id, FinancialResult.filed_at).where(
+                                    FinancialResult.stock_id.in_(sorted(ca_ex_by_stock)),
+                                    FinancialResult.filed_at.is_not(None),
+                                )
+                            ).all()
+                            _ca_overlap = int(
+                                _ca_post_move_overlap(ca_ex_by_stock, _filed)
+                            )
+                        _skip_fundamentals = (
+                            _new_results == 0 and _pending_moves == 0 and _ca_overlap == 0
+                        )
             if _skip_fundamentals:
                 print("  [recompute] fundamentals: skipped (no new results)", flush=True)
                 pm_res = {"results": 0, "updated": 0, "skipped": True}
@@ -2490,6 +2519,66 @@ def run_manual_results_import(engine: Engine, settings: Settings, file_path: Any
     }
 
 
+def _yahoo_fetch_stream(syms, sym_map, fetch_fn, *, today, pause, workers=4):
+    """Yield (index, symbol, stock_id, data, error) in input order.
+
+    Fetches run on a small thread pool, but a shared rate limiter spaces
+    fetch *starts* at least ``pause`` seconds apart, so the aggregate request
+    rate never exceeds the old sequential loop's pause spacing (parallelism
+    only overlaps fetch latency). Results are consumed in input order, so
+    tallies and the consecutive-error abort keep sequential semantics; DB
+    writes stay in the consuming (main) thread. Closing the generator
+    cancels not-yet-started fetches.
+    """
+    import threading
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    limiter_lock = threading.Lock()
+    next_start = [0.0]
+
+    def _task(sym):
+        if pause > 0:
+            with limiter_lock:
+                now = time.monotonic()
+                start = max(now, next_start[0])
+                next_start[0] = start + pause
+                wait = start - now
+            if wait > 0:
+                time.sleep(wait)
+        return fetch_fn(sym, today=today)
+
+    known = [(i, sym, sym_map[sym]) for i, sym in enumerate(syms, start=1) if sym in sym_map]
+    unknown = [(i, sym, None) for i, sym in enumerate(syms, start=1) if sym not in sym_map]
+    # Merge unknown symbols back at their original positions.
+    pending_unknown = deque(unknown)
+    executor = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="yahoo")
+    futures: deque = deque()
+    submit_idx = 0
+    window = max(1, workers) * 2
+    try:
+        while submit_idx < len(known) or futures or pending_unknown:
+            while submit_idx < len(known) and len(futures) < window:
+                i, sym, sid = known[submit_idx]
+                futures.append((i, sym, sid, executor.submit(_task, sym)))
+                submit_idx += 1
+            next_known_i = futures[0][0] if futures else None
+            if pending_unknown and (next_known_i is None or pending_unknown[0][0] < next_known_i):
+                i, sym, sid = pending_unknown.popleft()
+                yield i, sym, sid, None, None
+                continue
+            if not futures:
+                continue
+            i, sym, sid, fut = futures.popleft()
+            try:
+                data = fut.result()
+                yield i, sym, sid, data, None
+            except Exception as exc:  # network / rate limit
+                yield i, sym, sid, None, exc
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def run_yahoo_results_import(
     engine: Engine,
     settings: Settings,
@@ -2567,20 +2656,21 @@ def run_yahoo_results_import(
         aborted = False
         error_samples: list[str] = []
         unknown: list[str] = []
-        for i, sym in enumerate(syms, start=1):
-            sid = sym_map.get(sym)
+        _stream = _yahoo_fetch_stream(
+            syms, sym_map, fetch_yahoo_stock, today=today, pause=pause
+        )
+        for i, sym, sid, data, exc in _stream:
             if sid is None:
                 unknown.append(sym)
                 continue
-            try:
-                data = fetch_yahoo_stock(sym, today=today)
-            except Exception as exc:  # network / rate limit
+            if exc is not None:  # network / rate limit
                 errors += 1
                 consecutive += 1
                 if len(error_samples) < 12:
                     error_samples.append(f"{sym}: {type(exc).__name__}: {str(exc)[:140]}")
                 if consecutive >= 30:
                     aborted = True
+                    _stream.close()
                     break
                 time.sleep(pause * (3.0 if consecutive >= 5 else 1.0))
                 continue
@@ -2657,8 +2747,6 @@ def run_yahoo_results_import(
                     "[%d/%d] yahoo results: fetched=%d with_quarters=%d no_data=%d errors=%d rows=%d events=%d",
                     i, requested, fetched, with_quarters, no_data, errors, rows_up, events_up,
                 )
-            if pause > 0:
-                time.sleep(pause)
 
         deriv = recompute_result_derivatives(engine)
         sf = recompute_sector_fundamentals(engine, settings)

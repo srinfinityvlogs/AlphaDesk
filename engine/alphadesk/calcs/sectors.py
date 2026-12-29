@@ -145,39 +145,44 @@ def compute_sector_composites(
     prices["adj_close"] = pd.to_numeric(prices["adj_close"], errors="coerce")
     prices = prices.dropna(subset=["adj_close"])
 
-    excluded_by_stock: dict[int, list[pd.Timestamp]] = {}
-    for sid, dt in excluded_stock_dates or ():
-        excluded_by_stock.setdefault(int(sid), []).append(pd.Timestamp(dt).normalize())
+    # One global stocks x calendar pivot (was: a groupby/reindex/concat per
+    # member stock inside every sector loop). All downstream math is then
+    # matrix slicing per sector; semantics are unchanged (per-stock series
+    # reindexed to the calendar, forward-filled, pct_change row-wise).
+    member_ids = members["stock_id"].tolist()
+    prices = prices[prices["stock_id"].isin(set(member_ids))]
+    if prices.empty:
+        raw = pd.DataFrame(np.nan, index=cal_idx, columns=member_ids, dtype="float64")
+    else:
+        raw = (
+            prices.pivot_table(
+                index="trade_date", columns="stock_id", values="adj_close", aggfunc="last"
+            )
+            .reindex(index=cal_idx, columns=member_ids)
+            .astype("float64")
+        )
+    traded_all = raw.notna()
+    filled_all = raw.ffill()
+    returns_all = filled_all.pct_change(fill_method=None)
+    sma50_all = filled_all.rolling(50, min_periods=50).mean()
 
+    # Exclude unverified anomaly stock-days from all calculations for that day.
+    for sid, dt in excluded_stock_dates or ():
+        sid = int(sid)
+        ts = pd.Timestamp(dt).normalize()
+        if sid in returns_all.columns and ts in returns_all.index:
+            returns_all.loc[ts, sid] = np.nan
+
+    symbols_by_id = {int(r.stock_id): str(r.symbol) for r in members.itertuples(index=False)}
+    trade_dates = [ts.date() for ts in cal_idx]
     frames: list[pd.DataFrame] = []
-    price_groups = {int(k): g for k, g in prices.groupby("stock_id", sort=False)}
 
     for sector_id, sec_members in members.groupby("sector_id", sort=True):
         ids = [int(x) for x in sec_members["stock_id"].tolist()]
-        symbols = {int(r.stock_id): str(r.symbol) for r in sec_members.itertuples(index=False)}
-        panels = []
-        for sid in ids:
-            g = price_groups.get(sid)
-            if g is None or g.empty:
-                panels.append(pd.Series(np.nan, index=cal_idx, name=sid, dtype="float64"))
-                continue
-            s = g.groupby("trade_date")["adj_close"].last().reindex(cal_idx).astype("float64")
-            s.name = sid
-            panels.append(s)
-        raw = pd.concat(panels, axis=1)
-        raw = raw.reindex(columns=ids)
-        traded = raw.notna()
-        filled = raw.ffill()
-        returns = filled.pct_change(fill_method=None)
-
-        # Exclude unverified anomaly stock-days from all calculations for that day.
-        for sid in ids:
-            bad = excluded_by_stock.get(sid)
-            if not bad:
-                continue
-            bad_idx = [d for d in bad if d in returns.index]
-            if bad_idx and sid in returns.columns:
-                returns.loc[bad_idx, sid] = np.nan
+        symbols = {sid: symbols_by_id[sid] for sid in ids}
+        traded = traded_all[ids]
+        filled = filled_all[ids]
+        returns = returns_all[ids]
 
         any_ret = returns.notna().any(axis=1)
         comp_ret = returns.mean(axis=1, skipna=True).where(any_ret, np.nan)
@@ -190,7 +195,7 @@ def compute_sector_composites(
         declines = (traded_ret < 0).sum(axis=1).astype(int)
         unchanged = (traded_ret == 0).sum(axis=1).astype(int)
 
-        sma_50 = filled.rolling(50, min_periods=50).mean()
+        sma_50 = sma50_all[ids]
         eligible_mask = sma_50.notna() & filled.notna()
         eligible_50dma = eligible_mask.sum(axis=1).astype(int)
         above_50 = ((filled > sma_50) & eligible_mask).sum(axis=1).astype(int)
@@ -212,7 +217,7 @@ def compute_sector_composites(
             pd.DataFrame(
                 {
                     "sector_id": sector_id,
-                    "trade_date": [ts.date() for ts in cal_idx],
+                    "trade_date": trade_dates,
                     "close": comp_close.round(4).to_numpy(),
                     "ret_1d": ret_1d.round(4).to_numpy(),
                     "ret_4w": ret_4w.round(4).to_numpy(),
@@ -315,14 +320,11 @@ def add_rank_positions_and_shift(
 
     df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.normalize()
     df["rs_ratio"] = pd.to_numeric(df["rs_ratio"], errors="coerce")
-    df["rank_pos"] = pd.Series(pd.NA, index=df.index, dtype="Int64")
-
-    for _, group in df.groupby(["trade_date", "benchmark_index_id", "timeframe"], sort=False):
-        valid = group["rs_ratio"].notna()
-        if not valid.any():
-            continue
-        ranks = group.loc[valid, "rs_ratio"].rank(ascending=False, method="min").astype("int64")
-        df.loc[ranks.index, "rank_pos"] = ranks.astype("Int64")
+    df["rank_pos"] = (
+        df.groupby(["trade_date", "benchmark_index_id", "timeframe"], sort=False)["rs_ratio"]
+        .rank(ascending=False, method="min")
+        .astype("Int64")
+    )
 
     df = df.sort_values(["sector_id", "benchmark_index_id", "timeframe", "trade_date"]).copy()
     grouped = df.groupby(["sector_id", "benchmark_index_id", "timeframe"], sort=False)
@@ -352,3 +354,99 @@ def to_db_record(row: Mapping[str, Any], int_cols: tuple[str, ...], float_cols: 
         else:
             rec[k] = v
     return rec
+
+
+def compute_rrg_batch(
+    entities: pd.DataFrame,
+    benchmark_close: pd.Series,
+    timeframe: str = "daily",
+) -> pd.DataFrame:
+    """Batched :func:`compute_rrg_series` for many entities vs one benchmark.
+
+    ``entities`` is a dates x entity_id close matrix. Returns long rows
+    (entity_id, trade_date, rs, rs_ratio, rs_momentum, quadrant) identical to
+    calling compute_rrg_series per column. Columns with gaps (NaN on a date
+    the benchmark traded) fall back to the per-series path, because the
+    single-series version drops NaN rows before applying row-based windows;
+    complete columns are computed as one matrix (rolling/EWM over axis 0).
+    """
+    cols = ["entity_id", "trade_date", "rs", "rs_ratio", "rs_momentum", "quadrant"]
+    if timeframe not in RRG_WINDOWS:
+        raise ValueError(f"Unsupported RRG timeframe: {timeframe!r}")
+    if entities is None or entities.empty or benchmark_close is None or len(benchmark_close) == 0:
+        return pd.DataFrame(columns=cols)
+
+    bench = pd.Series(benchmark_close).copy()
+    bench.index = pd.to_datetime(bench.index).normalize()
+    bench = pd.to_numeric(bench, errors="coerce").dropna()
+    bench = bench[~bench.index.duplicated(keep="last")].sort_index()
+    bench = bench[bench > 0]
+    if bench.empty:
+        return pd.DataFrame(columns=cols)
+
+    ent = entities.copy()
+    ent.index = pd.to_datetime(ent.index).normalize()
+    ent = ent[~ent.index.duplicated(keep="last")].sort_index()
+    ent = ent.apply(pd.to_numeric, errors="coerce")
+    # Dates where both sides could trade (single-series version inner-joins).
+    common = ent.index.intersection(bench.index)
+    if len(common) == 0:
+        return pd.DataFrame(columns=cols)
+    ent = ent.loc[common]
+    bench = bench.loc[common]
+
+    frames: list[pd.DataFrame] = []
+    gappy = [c for c in ent.columns if ent[c].isna().any()]
+    complete = [c for c in ent.columns if c not in set(gappy)]
+
+    if complete:
+        mat = ent[complete]
+        b = bench
+        if timeframe == "weekly":
+            week = mat.index.to_period("W-FRI")
+            mat = mat.groupby(week, sort=True).tail(1)
+            b = b.loc[mat.index]
+        slow, smooth = RRG_WINDOWS[timeframe]
+        rs = 100.0 * mat.div(b, axis=0)
+        sma = rs.rolling(slow, min_periods=slow).mean()
+        normalized = 100.0 * rs / sma
+        rs_ratio = normalized.ewm(span=smooth, adjust=False, min_periods=smooth).mean()
+        momentum_raw = 100.0 * rs_ratio / rs_ratio.shift(1)
+        rs_momentum = momentum_raw.ewm(span=smooth, adjust=False, min_periods=smooth).mean()
+
+        ratio_r = rs_ratio.round(4)
+        mom_r = rs_momentum.round(4)
+        quadrant = pd.DataFrame(None, index=mat.index, columns=complete, dtype="object")
+        ok = ratio_r.notna() & mom_r.notna()
+        quadrant = quadrant.mask(ok & (ratio_r >= 100.0) & (mom_r >= 100.0), "Leading")
+        quadrant = quadrant.mask(ok & (ratio_r >= 100.0) & (mom_r < 100.0), "Weakening")
+        quadrant = quadrant.mask(ok & (ratio_r < 100.0) & (mom_r < 100.0), "Lagging")
+        quadrant = quadrant.mask(ok & (ratio_r < 100.0) & (mom_r >= 100.0), "Improving")
+
+        def _long(frame: pd.DataFrame, name: str) -> pd.DataFrame:
+            return (
+                frame.rename_axis(index="trade_date", columns="entity_id")
+                .stack(future_stack=True)
+                .rename(name)
+                .reset_index()
+            )
+
+        long = _long(rs.round(4), "rs")
+        long = long.merge(_long(ratio_r, "rs_ratio"), on=["trade_date", "entity_id"], how="left")
+        long = long.merge(_long(mom_r, "rs_momentum"), on=["trade_date", "entity_id"], how="left")
+        long = long.merge(_long(quadrant, "quadrant"), on=["trade_date", "entity_id"], how="left")
+        frames.append(long[cols])
+
+    for col in gappy:
+        single = compute_rrg_series(ent[col], bench, timeframe)
+        if single.empty:
+            continue
+        part = single.reset_index().rename(columns={"index": "trade_date"})
+        part.insert(0, "entity_id", col)
+        frames.append(part[cols])
+
+    if not frames:
+        return pd.DataFrame(columns=cols)
+    out = pd.concat(frames, ignore_index=True)
+    out["trade_date"] = pd.to_datetime(out["trade_date"]).dt.date
+    return out

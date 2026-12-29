@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import re
+import socket
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal
@@ -58,6 +61,253 @@ def build_engine(database_url: str) -> Engine:
     )
 
 
+# ------------------------------------------------------- connection retry / errors
+#
+# Intermittent DNS failures resolving the Neon host (seen on the Mac: "nodename nor
+# servname provided") used to kill CLI commands with a 100-line traceback, and the
+# schema probe swallowed the failure and fell through to create_all, which failed
+# again. Connection establishment therefore gets a small bounded retry for
+# transient network errors only, and failures surface as one concise
+# DatabaseConnectionError that the CLI prints without a traceback.
+
+
+class DatabaseConnectionError(RuntimeError):
+    """Could not connect to the database (after retries, if transient).
+
+    The message is a single concise line safe to print to stderr; the original
+    driver/SQLAlchemy exception is chained as ``__cause__`` for debugging.
+    """
+
+
+# Failures retrying cannot fix: bad credentials, missing role/database, bad
+# connection string/URL, TLS verification. Checked across the whole exception
+# chain BEFORE the transient markers, because e.g. psycopg prefixes auth
+# failures with "connection to server at ... failed:".
+_NON_TRANSIENT_MARKERS = (
+    "password authentication failed",
+    "authentication failed",
+    "no password supplied",
+    "password required",
+    "invalid authorization",
+    "permission denied",
+    "invalid connection string",
+    "invalid connection uri",
+    "invalid connection option",
+    "invalid dsn",
+    "could not parse",
+    "invalid port number",
+    "certificate verify failed",
+    "certificate verify",
+    "certificate has expired",
+    "self-signed certificate",
+    "self signed certificate",
+    "hostname mismatch",
+    "ssl certificate",
+    "does not support ssl",
+    "unable to open database file",  # SQLite path problems
+)
+_NON_TRANSIENT_PATTERNS = (
+    re.compile(r"\b(?:role|database)\b[^\n]*\bdoes not exist\b"),
+    re.compile(r"\binvalid (?:connection|dsn|url|uri)\b"),
+)
+
+# Network-ish failures worth a short retry: DNS hiccups, resets/refusals/
+# timeouts, server closing the connection (Neon scale-to-zero wake), etc.
+# Deliberately narrow around "timeout": a statement/lock timeout mid-query is
+# NOT a connection failure and must keep its traceback.
+_TRANSIENT_MARKERS = (
+    # DNS resolution
+    "failed to resolve host",
+    "failed to resolve",
+    "nodename nor servname",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "name resolution",
+    "getaddrinfo failed",
+    "could not translate host name",
+    "unknown host",
+    "host not found",
+    "no such host",
+    # TCP / connection lifecycle
+    "connection reset",
+    "connection refused",
+    "connection timed out",
+    "connect timed out",
+    "connection timeout",
+    "connect timeout",
+    "timeout expired",
+    "connection aborted",
+    "connection closed",
+    "connection was closed",
+    "server closed the connection",
+    "server closed connection",
+    "closed the connection unexpectedly",
+    "terminating connection",
+    "connection terminated",
+    "broken pipe",
+    "eof detected",
+    "network is unreachable",
+    "no route to host",
+    "could not connect to server",
+    "could not establish connection",
+    "could not connect",
+    "failed to connect",
+    "connection failed",
+    "connection to server at",
+    "could not receive data from server",
+    "could not send data to server",
+    "ssl connection has been closed",
+    # Server briefly unavailable (restart / wake / saturated)
+    "the database system is starting up",
+    "the database system is shutting down",
+    "too many clients already",
+    "remaining connection slots",
+)
+_TRANSIENT_ERRNOS = frozenset(
+    {
+        errno.ECONNRESET,
+        errno.ECONNREFUSED,
+        errno.ECONNABORTED,
+        errno.ETIMEDOUT,
+        errno.EPIPE,
+        errno.EHOSTUNREACH,
+        errno.ENETUNREACH,
+    }
+)
+
+
+def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield exc and everything reachable via .orig / __cause__ / __context__."""
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        yield cur
+        stack.append(cur.__context__)
+        stack.append(cur.__cause__)
+        stack.append(getattr(cur, "orig", None))  # SQLAlchemy DBAPIError.orig
+
+
+def _chain_messages(exc: BaseException) -> list[str]:
+    return [str(e).lower() for e in _exception_chain(exc)]
+
+
+def _has_non_transient_marker(messages: list[str]) -> bool:
+    return any(
+        marker in msg or pattern.search(msg)
+        for msg in messages
+        for marker in _NON_TRANSIENT_MARKERS
+        for pattern in _NON_TRANSIENT_PATTERNS
+    )
+
+
+def is_transient_connection_error(exc: BaseException) -> bool:
+    """True if exc (or anything in its chain) looks like a transient network /
+    connection failure worth retrying: DNS resolution, connection reset /
+    refused / timeout, server closed the connection, and similar.
+
+    False for configuration/credential failures (auth, missing role/database,
+    permission denied, invalid connection string/URL, SSL certificate
+    verification) even when wrapped in a "connection to server ... failed"
+    prefix, and False for ordinary query errors (missing table, statement
+    timeout, ...).
+    """
+    messages = _chain_messages(exc)
+    if _has_non_transient_marker(messages):
+        return False
+    for err in _exception_chain(exc):
+        # ConnectionError covers reset/refused/aborted/broken-pipe;
+        # TimeoutError is socket.timeout on modern Python.
+        if isinstance(err, (socket.gaierror, ConnectionError, TimeoutError)):
+            return True
+        if isinstance(err, OSError) and err.errno in _TRANSIENT_ERRNOS:
+            return True
+    return any(marker in msg for msg in messages for marker in _TRANSIENT_MARKERS)
+
+
+def _is_connection_error(exc: BaseException) -> bool:
+    """True if exc is recognisably about connecting/configuring the connection
+    (transient or not), as opposed to an unrelated query/programming error."""
+    if is_transient_connection_error(exc):
+        return True
+    return _has_non_transient_marker(_chain_messages(exc))
+
+
+def _is_operational_error(exc: BaseException) -> bool:
+    """SQLAlchemy or DBAPI OperationalError, without importing a driver."""
+    return type(exc).__name__ == "OperationalError"
+
+
+def _concise_reason(exc: BaseException) -> str:
+    """One-line, credential-redacted reason from the deepest driver error."""
+    cur: BaseException = exc
+    seen: set[int] = set()
+    while True:
+        nxt = getattr(cur, "orig", None) or cur.__cause__
+        if nxt is None or id(nxt) in seen:
+            break
+        seen.add(id(cur))
+        cur = nxt
+    text = str(cur).strip()
+    line = text.splitlines()[0].strip() if text else type(cur).__name__
+    # Drop a leading "(psycopg.OperationalError) " style wrapper if present.
+    line = re.sub(r"^\([\w.]+\)\s*", "", line)
+    # Never echo credentials that a malformed URL/DSN error might contain.
+    line = re.sub(r"(://[^:/@\s]+):[^@\s]+@", r"\1:***@", line)
+    line = re.sub(r"(?i)\b(password|pwd)\s*=\s*\S+", r"\1=***", line)
+    return line if len(line) <= 200 else line[:197].rstrip() + "..."
+
+
+def ensure_connection(
+    engine: Engine,
+    attempts: int = 4,
+    delays: tuple[float, ...] = (2, 5, 10),
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Verify the database is reachable (``SELECT 1``), retrying transient
+    connection/DNS failures with backoff.
+
+    Non-transient connection failures (auth, missing database, bad URL, SSL)
+    raise DatabaseConnectionError immediately; unrelated errors propagate
+    unchanged. SQLite is local, so it gets a single attempt with no delay.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be >= 1")
+    if getattr(getattr(engine, "dialect", None), "name", None) == "sqlite":
+        attempts = 1
+    from sqlalchemy import text
+
+    for attempt in range(1, attempts + 1):
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return
+        except Exception as exc:
+            if is_transient_connection_error(exc) and attempt < attempts:
+                delay = delays[min(attempt - 1, len(delays) - 1)] if delays else 0
+                print(
+                    f"  [db] connection attempt {attempt} failed "
+                    f"({_concise_reason(exc)}); retrying in {delay:g}s"
+                )
+                sleep(delay)
+                continue
+            if _is_connection_error(exc) or _is_operational_error(exc):
+                # An OperationalError from a bare SELECT 1 is a connection
+                # problem by construction, even if its message is unfamiliar.
+                if is_transient_connection_error(exc) and attempts > 1:
+                    message = (
+                        f"could not connect to database after {attempts} attempts: "
+                        f"{_concise_reason(exc)}"
+                    )
+                else:
+                    message = f"could not connect to database: {_concise_reason(exc)}"
+                raise DatabaseConnectionError(message) from exc
+            raise
+
+
 # Additive columns introduced after a table first shipped. ``create_all`` never ALTERs an
 # existing table, so Postgres/Neon gets explicit ADD COLUMN IF NOT EXISTS statements.
 _ADDITIVE_COLUMNS: dict[str, list[tuple[str, str]]] = {
@@ -102,7 +352,10 @@ def _schema_present(engine: Engine) -> bool:
 
     ``create_all`` + the additive ALTERs cost ~41 DDL round-trips, which on Neon is paid
     by every CLI command. When the schema is current this probe replaces them with a
-    single query. Any probe error returns False so the caller runs the full init.
+    single query. A probe *query* error returns False so the caller runs the full
+    init, but a *connection* failure raises DatabaseConnectionError: falling through
+    to create_all would only fail again, less clearly. (init_schema runs
+    ensure_connection first, so transient failures have already been retried.)
     No process-lifetime memo: one round-trip is cheap, and a memo keyed by engine/url
     could false-skip against a fresh DB recreated at the same path (tests) or after an
     external DROP.
@@ -147,7 +400,11 @@ def _schema_present(engine: Engine) -> bool:
                 for kind, name in conn.execute(stmt, params):
                     (found_tables if kind == "table" else found_cols).add(name)
                 return expected_tables <= found_tables and expected_cols <= found_cols
-    except Exception:
+    except Exception as exc:
+        if _is_connection_error(exc):
+            raise DatabaseConnectionError(
+                f"could not connect to database: {_concise_reason(exc)}"
+            ) from exc
         return False
     return False
 
@@ -157,7 +414,11 @@ def init_schema(engine: Engine, force: bool = False) -> None:
 
     Skips the DDL entirely when a one-query probe shows the schema is already current.
     Pass ``force=True`` (e.g. from ``init-db``) to always run the full create/ALTER pass.
+    Connection is verified first via ensure_connection (with transient retry):
+    if the database cannot be reached this raises DatabaseConnectionError and
+    never falls through to create_all.
     """
+    ensure_connection(engine)
     if not force and _schema_present(engine):
         return
     Base.metadata.create_all(bind=engine)

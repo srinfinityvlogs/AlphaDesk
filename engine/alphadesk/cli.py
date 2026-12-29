@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -52,7 +53,7 @@ REVALIDATE_COMMANDS = {
 }
 
 
-def main() -> None:
+def _main() -> None:
     parser = argparse.ArgumentParser(prog="alphadesk", description="AlphaDesk Indian Equity Data Engine CLI")
     parser.add_argument("--db", dest="db_url", default=None, help="Override DATABASE_URL (e.g., sqlite:///test.db)")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -238,9 +239,14 @@ def main() -> None:
     # Lazy imports: pipeline pulls in pandas + collectors, report_engine pulls
     # in yfinance/RSS, models/sqlalchemy only needed for health. Light commands
     # (health, revalidate-web, test-telegram) must not pay those import costs.
-    from alphadesk.db import build_engine, init_schema
+    from alphadesk.db import build_engine, ensure_connection, init_schema
 
     engine = build_engine(db_url)
+    # Preflight: every command past this point needs the DB. Verify reachability
+    # (retrying transient DNS/connection failures) before paying heavy pipeline
+    # imports or doing work, so a network hiccup fails fast and concisely
+    # instead of as a traceback deep inside a command.
+    ensure_connection(engine)
 
     if args.cmd not in ("health", "run-studies", "backfill-history", "alert-health",
                         "intraday-breadth", "backup", "restore"):
@@ -661,6 +667,42 @@ def main() -> None:
         from alphadesk.ops.revalidate import notify_web_revalidate
 
         notify_web_revalidate(settings, args.cmd)
+
+
+def _connection_failure_message(exc: Exception) -> str | None:
+    """One concise stderr line if exc is a DB connection failure, else None.
+
+    Only DatabaseConnectionError and OperationalErrors with a transient
+    connection cause qualify: an OperationalError from a query mid-command
+    (missing table, statement timeout, ...) keeps its traceback. The db module
+    is imported lazily, and only for exception types that look DB-related, so
+    light commands (revalidate-web, test-telegram) stay light.
+    """
+    if type(exc).__name__ == "DatabaseConnectionError" and type(exc).__module__ == "alphadesk.db":
+        return f"Error: {exc}; check network/DNS and DATABASE_URL"
+    if type(exc).__name__ != "OperationalError":
+        return None
+    try:
+        from alphadesk.db import _concise_reason, is_transient_connection_error
+    except Exception:
+        return None  # never mask the original failure with an import error
+    if not is_transient_connection_error(exc):
+        return None
+    return (
+        f"Error: could not connect to database: {_concise_reason(exc)}; "
+        "check network/DNS and DATABASE_URL"
+    )
+
+
+def main() -> None:
+    try:
+        _main()
+    except Exception as exc:
+        message = _connection_failure_message(exc)
+        if message is None:
+            raise
+        print(message, file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
