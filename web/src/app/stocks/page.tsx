@@ -24,6 +24,7 @@ import { Callout, DbDisconnected } from "@/components/ui/StateViews";
 import { PriceChart } from "@/components/stocks/PriceChart";
 import { SymbolPicker } from "@/components/stocks/SymbolPicker";
 import { WatchlistToggle } from "@/components/watchlist/WatchlistToggle";
+import { StockAlertButton } from "@/components/alerts/StockAlertButton";
 import { CapBadge, SetupBadges, StageBadge } from "@/components/screeners/ScreenerResults";
 
 export const dynamic = "force-dynamic";
@@ -781,6 +782,7 @@ function StockDetail({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <WatchlistToggle symbol={s.symbol} initialInList={inWatchlist} />
+              <StockAlertButton symbol={s.symbol} />
               <Link
                 href={`/journal?symbol=${encodeURIComponent(s.symbol)}&new=1`}
                 className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-muted transition-colors hover:border-brand/40 hover:text-ink"

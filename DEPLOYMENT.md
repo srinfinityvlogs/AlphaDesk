@@ -209,6 +209,7 @@ which are not in the shipped `launchd` template):
 30 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk daily >> ../data/daily_cron.log 2>&1
 45 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk sync-flows >> ../data/flows_cron.log 2>&1
 50 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk alert-health >> ../data/health_cron.log 2>&1
+55 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk check-alerts >> ../data/alerts_cron.log 2>&1
 
 # --- weekly backup (Saturday 10:00 IST) ---
 0 10 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backup >> ../data/backup_cron.log 2>&1

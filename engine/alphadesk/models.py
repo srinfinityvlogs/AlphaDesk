@@ -791,6 +791,41 @@ class Watchlist(Base):
     __table_args__ = (Index("ix_watchlists_created_at", "created_at"),)
 
 
+class Alert(Base):
+    """Personal price/event alert (Wave C2, single-user).
+
+    Evaluated by ``alphadesk check-alerts`` against the latest stored EOD
+    session (never live ticks). ``alert_type`` is one of price_above,
+    price_below, pct_move, dma_cross, results_date; ``threshold`` is the
+    price (₹), absolute % move, DMA period (20/50/200) or days-before-results
+    respectively. ``channel`` is telegram | email | both. Cooldown prevents
+    re-firing: an alert that fired today (IST) never fires again the same
+    day, and ``cooldown_days`` extends that window.
+    """
+
+    __tablename__ = "alerts"
+
+    alert_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    stock_id: Mapped[int | None] = mapped_column(ForeignKey("stocks.stock_id"))
+    alert_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    threshold: Mapped[float | None] = mapped_column(Float)
+    channel: Mapped[str] = mapped_column(String(16), default="telegram", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    cooldown_days: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_triggered_session: Mapped[date | None] = mapped_column(Date)
+    last_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_alerts_symbol", "symbol"),
+        Index("ix_alerts_active", "active"),
+    )
+
+
 class JournalEntry(Base):
     """Manual personal trading-journal entry (no broker connection; P&L is calculated on read)."""
 

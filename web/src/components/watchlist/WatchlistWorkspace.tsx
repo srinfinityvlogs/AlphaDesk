@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowDownRight,
   ArrowUpRight,
+  BellPlus,
   BookOpen,
   Check,
   Pencil,
@@ -468,6 +469,14 @@ export function WatchlistWorkspace({ initialItems }: { initialItems: WatchlistRo
                           aria-label={`Log a journal entry for ${item.symbol}`}
                         >
                           <BookOpen className="h-3.5 w-3.5" aria-hidden />
+                        </Link>
+                        <Link
+                          href={`/alerts?symbol=${encodeURIComponent(item.symbol)}`}
+                          className={BTN_ICON}
+                          title={`Set an alert for ${item.symbol}`}
+                          aria-label={`Set an alert for ${item.symbol}`}
+                        >
+                          <BellPlus className="h-3.5 w-3.5" aria-hidden />
                         </Link>
                         <button
                           type="button"

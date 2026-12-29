@@ -217,6 +217,12 @@ def _main() -> None:
     p_alert.add_argument("--force", action="store_true", help="Send even when the issue fingerprint is unchanged")
     p_alert.add_argument("--no-telegram", action="store_true", help="Evaluate and save state but never send a Telegram message")
 
+    p_ca = sub.add_parser(
+        "check-alerts",
+        help="Evaluate personal price/DMA/results alerts against the latest EOD session and push Telegram/email digests",
+    )
+    p_ca.add_argument("--dry-run", action="store_true", help="Evaluate and print what would send, without sending or stamping")
+
     p_tg = sub.add_parser("test-telegram", help="Send a one-off Telegram test message to verify bot/chat configuration")
     p_tg.add_argument("--message", type=str, default=None)
 
@@ -288,7 +294,7 @@ def _main() -> None:
     ensure_connection(engine)
 
     if args.cmd not in ("health", "run-studies", "backfill-history", "alert-health",
-                        "intraday-breadth", "backup", "restore"):
+                        "check-alerts", "intraday-breadth", "backup", "restore"):
         from alphadesk.pipeline import (  # noqa: F401
             ingest_single_trading_day,
             recompute_all_indicators_and_breadth,
@@ -649,6 +655,14 @@ def _main() -> None:
             tg = alert.get("telegram") or {}
             if alert.get("should_send") and not tg.get("sent") and not tg.get("skipped"):
                 raise SystemExit(1)
+
+    elif args.cmd == "check-alerts":
+        from alphadesk.ops.alerts import run_check_alerts
+
+        init_schema(engine)
+        res = run_check_alerts(engine, settings, dry_run=args.dry_run, log=print)
+        print(f"Alerts: checked={res['checked']} triggered={res['triggered']} "
+              f"cooldown={res['skipped_cooldown']} dry_run={res['dry_run']}")
 
     elif args.cmd == "intraday-breadth":
         from alphadesk.intraday import run_intraday_breadth

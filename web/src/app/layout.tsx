@@ -4,6 +4,7 @@ import { Inter, Instrument_Serif } from "next/font/google";
 import "./globals.css";
 import { SiteHeader } from "@/components/shell/SiteHeader";
 import { SiteFooter } from "@/components/shell/SiteFooter";
+import { PhoneBar } from "@/components/shell/PhoneBar";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -42,10 +43,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body className="min-h-screen bg-bg text-ink antialiased">
         <div className="flex min-h-screen flex-col">
           <SiteHeader />
-          <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 pb-16 pt-7 sm:px-6 lg:px-8">
+          <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 pb-24 pt-7 sm:px-6 md:pb-16 lg:px-8">
             {children}
           </main>
           <SiteFooter />
+          <PhoneBar />
         </div>
       </body>
     </html>
