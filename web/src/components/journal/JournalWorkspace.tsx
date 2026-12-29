@@ -24,6 +24,7 @@ import {
   type JournalDirection,
   type JournalRow,
 } from "@/lib/journal";
+import { JournalAnalytics } from "@/components/journal/JournalAnalytics";
 import { Badge } from "@/components/ui/Badge";
 import { Panel, PanelHeader } from "@/components/ui/Panel";
 import { StatTile } from "@/components/ui/StatTile";
@@ -501,6 +502,8 @@ export function JournalWorkspace({
           sub="Entries with written notes — thesis and invalidation"
         />
       </div>
+
+      <JournalAnalytics entries={entries} />
 
       <div ref={formAnchor} className="scroll-mt-24">
         <Panel>

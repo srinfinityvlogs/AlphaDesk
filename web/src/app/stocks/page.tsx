@@ -567,7 +567,7 @@ function PeersTable({ peers, symbol }: { peers: StockPeerRow[]; symbol: string }
       <PanelHeader
         eyebrow="Sector peers"
         title="Strongest peers in the same sector"
-        subtitle="Up to 8 sector peers ordered by relative-strength rank (latest session)."
+        subtitle="Up to 8 sector peers ordered by relative-strength rank (latest session). Size is AMFI cap tier + 20-session turnover (no market-cap feed stored); P/E is close ÷ TTM EPS from stored results."
       />
       {peers.length === 0 ? (
         <div className="px-5 py-5 text-xs text-muted">
@@ -575,14 +575,22 @@ function PeersTable({ peers, symbol }: { peers: StockPeerRow[]; symbol: string }
         </div>
       ) : (
         <div className="thin-scroll overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse">
+          <table className="w-full min-w-[1180px] border-collapse">
             <thead>
               <tr className="border-b border-line">
                 <th className={TH}>Stock</th>
+                <th className={TH}>Cap tier</th>
                 <th className={cn(TH, "text-right")}>Price</th>
                 <th className={cn(TH, "text-right")}>1D</th>
+                <th className={cn(TH, "text-right")}>1M</th>
+                <th className={cn(TH, "text-right")}>3M</th>
+                <th className={cn(TH, "text-right")}>12M</th>
                 <th className={cn(TH, "text-right")}>RS</th>
-                <th className={cn(TH, "text-right")}>RSI</th>
+                <th className={cn(TH, "text-right")}>P/E (TTM)</th>
+                <th className={cn(TH, "text-right")}>OPM</th>
+                <th className={cn(TH, "text-right")}>Sales YoY</th>
+                <th className={cn(TH, "text-right")}>PAT YoY</th>
+                <th className={cn(TH, "text-right")}>Turnover 20D</th>
                 <th className={cn(TH, "text-right")}>% from 52W high</th>
                 <th className={TH}>Stage</th>
               </tr>
@@ -599,10 +607,18 @@ function PeersTable({ peers, symbol }: { peers: StockPeerRow[]; symbol: string }
                     </Link>
                     <div className="max-w-[220px] truncate text-[10.5px] text-muted">{p.company_name}</div>
                   </td>
+                  <td className={cn(TD, "text-muted")}>{p.cap_tier ?? "—"}</td>
                   <td className={cn(TD, "text-right font-medium")}>₹{fmtNum(p.close, 2)}</td>
                   <td className={cn(TD, "text-right", toneText(p.ret_1d))}>{fmtPct(p.ret_1d, 2)}</td>
+                  <td className={cn(TD, "text-right", toneText(p.ret_1m))}>{fmtPct(p.ret_1m, 1)}</td>
+                  <td className={cn(TD, "text-right", toneText(p.ret_3m))}>{fmtPct(p.ret_3m, 1)}</td>
+                  <td className={cn(TD, "text-right", toneText(p.ret_12m))}>{fmtPct(p.ret_12m, 1)}</td>
                   <td className={cn(TD, "text-right")}>{p.rs_rank !== null ? fmtNum(p.rs_rank, 1) : "—"}</td>
-                  <td className={cn(TD, "text-right")}>{p.rsi_14 !== null ? fmtNum(p.rsi_14, 1) : "—"}</td>
+                  <td className={cn(TD, "text-right")}>{p.pe_ttm !== null ? fmtNum(p.pe_ttm, 1) : "—"}</td>
+                  <td className={cn(TD, "text-right")}>{p.opm_pct !== null ? `${fmtNum(p.opm_pct, 1)}%` : "—"}</td>
+                  <td className={cn(TD, "text-right", toneText(p.sales_yoy_pct))}>{fmtPct(p.sales_yoy_pct, 1)}</td>
+                  <td className={cn(TD, "text-right", toneText(p.profit_yoy_pct))}>{fmtPct(p.profit_yoy_pct, 1)}</td>
+                  <td className={cn(TD, "text-right")}>{p.at20_cr !== null ? `₹${fmtNum(p.at20_cr, 1)} Cr` : "—"}</td>
                   <td className={cn(TD, "text-right", toneText(p.pct_from_52wh))}>{fmtPct(p.pct_from_52wh, 1)}</td>
                   <td className="px-3 py-2">
                     <StageBadge stage={p.stage} />

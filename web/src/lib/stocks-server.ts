@@ -982,10 +982,22 @@ export interface StockPeerRow {
   company_name: string;
   close: number;
   ret_1d: number | null;
+  ret_1m: number | null;
+  ret_3m: number | null;
+  ret_12m: number | null;
   rs_rank: number | null;
   rsi_14: number | null;
   pct_from_52wh: number | null;
   stage: string | null;
+  /** AMFI cap tier (Large/Mid/Small/Micro) — stored size proxy; no market-cap feed is stored. */
+  cap_tier: string | null;
+  /** 20-session average turnover, ₹ cr — liquidity/size context. */
+  at20_cr: number | null;
+  /** Close ÷ TTM EPS from stored quarterly results; null when EPS history is incomplete/non-positive. */
+  pe_ttm: number | null;
+  opm_pct: number | null;
+  sales_yoy_pct: number | null;
+  profit_yoy_pct: number | null;
 }
 
 export interface StockFinancialRow {
@@ -1069,18 +1081,49 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
     snapshot.sector_id
       ? query<StockPeerRow>(
           `
-          WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily
-                     WHERE $1::date IS NULL OR trade_date <= $1::date)
-          SELECT s.symbol, s.company_name, dp.close::float8 AS close,
-                 i.ret_1d::float8 AS ret_1d, i.rs_rank::float8 AS rs_rank,
-                 i.rsi_14::float8 AS rsi_14, i.pct_from_52wh::float8 AS pct_from_52wh, i.stage
-          FROM stocks s
-          JOIN stock_indicators_daily i ON i.stock_id = s.stock_id AND i.trade_date = (SELECT d FROM latest)
-          JOIN daily_prices dp ON dp.stock_id = s.stock_id AND dp.trade_date = i.trade_date
-          WHERE s.sector_id = $1 AND s.stock_id <> $2
-            AND s.is_active AND NOT s.is_etf_or_reit AND s.series = ANY($3::text[])
-          ORDER BY i.rs_rank DESC NULLS LAST, i.at20_cr DESC NULLS LAST, s.symbol ASC
-          LIMIT 8
+          WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily),
+          peers AS (
+            SELECT s.stock_id, s.symbol, s.company_name,
+                   NULLIF(s.amfi_category, '') AS cap_tier,
+                   dp.close::float8 AS close,
+                   i.ret_1d::float8 AS ret_1d, i.ret_1m::float8 AS ret_1m,
+                   i.ret_3m::float8 AS ret_3m, i.ret_12m::float8 AS ret_12m,
+                   i.rs_rank::float8 AS rs_rank, i.rsi_14::float8 AS rsi_14,
+                   i.pct_from_52wh::float8 AS pct_from_52wh, i.stage,
+                   i.at20_cr::float8 AS at20_cr
+            FROM stocks s
+            JOIN stock_indicators_daily i ON i.stock_id = s.stock_id AND i.trade_date = (SELECT d FROM latest)
+            JOIN daily_prices dp ON dp.stock_id = s.stock_id AND dp.trade_date = i.trade_date
+            WHERE s.sector_id = $1 AND s.stock_id <> $2
+              AND s.is_active AND NOT s.is_etf_or_reit AND s.series = ANY($3::text[])
+            ORDER BY i.rs_rank DESC NULLS LAST, i.at20_cr DESC NULLS LAST, s.symbol ASC
+            LIMIT 8
+          ),
+          fin AS (
+            SELECT DISTINCT ON (f.stock_id, f.period_end)
+                   f.stock_id, f.period_end, f.eps, f.opm_pct, f.sales_yoy_pct, f.profit_yoy_pct
+            FROM financial_results f
+            WHERE f.stock_id IN (SELECT stock_id FROM peers)
+            ORDER BY f.stock_id, f.period_end DESC,
+                     CASE WHEN f.basis = 'CONSOLIDATED' THEN 0 ELSE 1 END
+          ),
+          fin_ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY stock_id ORDER BY period_end DESC) AS rn
+            FROM fin
+          )
+          SELECT p.symbol, p.company_name, p.close, p.ret_1d, p.ret_1m, p.ret_3m, p.ret_12m,
+                 p.rs_rank, p.rsi_14, p.pct_from_52wh, p.stage, p.cap_tier, p.at20_cr,
+                 CASE WHEN COUNT(fr.eps) FILTER (WHERE fr.rn <= 4) = 4
+                           AND SUM(fr.eps) FILTER (WHERE fr.rn <= 4) > 0
+                      THEN (p.close / SUM(fr.eps) FILTER (WHERE fr.rn <= 4))::float8 END AS pe_ttm,
+                 MAX(fr.opm_pct) FILTER (WHERE fr.rn = 1)::float8 AS opm_pct,
+                 MAX(fr.sales_yoy_pct) FILTER (WHERE fr.rn = 1)::float8 AS sales_yoy_pct,
+                 MAX(fr.profit_yoy_pct) FILTER (WHERE fr.rn = 1)::float8 AS profit_yoy_pct
+          FROM peers p
+          LEFT JOIN fin_ranked fr ON fr.stock_id = p.stock_id
+          GROUP BY p.stock_id, p.symbol, p.company_name, p.close, p.ret_1d, p.ret_1m, p.ret_3m,
+                   p.ret_12m, p.rs_rank, p.rsi_14, p.pct_from_52wh, p.stage, p.cap_tier, p.at20_cr
+          ORDER BY p.rs_rank DESC NULLS LAST, p.at20_cr DESC NULLS LAST, p.symbol ASC
           `,
           [snapshot.sector_id, sid, MAINBOARD_SERIES],
         )
@@ -1170,9 +1213,18 @@ export async function getStockDetail(symbol: string): Promise<StockDetailPayload
       ...p,
       close: Number(p.close),
       ret_1d: numOrNull(p.ret_1d),
+      ret_1m: numOrNull(p.ret_1m),
+      ret_3m: numOrNull(p.ret_3m),
+      ret_12m: numOrNull(p.ret_12m),
       rs_rank: numOrNull(p.rs_rank),
       rsi_14: numOrNull(p.rsi_14),
       pct_from_52wh: numOrNull(p.pct_from_52wh),
+      cap_tier: p.cap_tier ?? null,
+      at20_cr: numOrNull(p.at20_cr),
+      pe_ttm: numOrNull(p.pe_ttm),
+      opm_pct: numOrNull(p.opm_pct),
+      sales_yoy_pct: numOrNull(p.sales_yoy_pct),
+      profit_yoy_pct: numOrNull(p.profit_yoy_pct),
     })),
     financials,
     financialsTotal: seenPeriods.size,
@@ -1196,8 +1248,7 @@ async function getTopLiquidStocksImpl(
     at20_cr: number | null;
   }>(
     `
-    WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily
-                     WHERE $1::date IS NULL OR trade_date <= $1::date)
+    WITH latest AS (SELECT MAX(trade_date) AS d FROM stock_indicators_daily)
     SELECT s.symbol, s.company_name, sec.name AS sector_name, dp.close::float8 AS close,
            i.ret_1d::float8 AS ret_1d, i.rs_rank::float8 AS rs_rank, i.at20_cr::float8 AS at20_cr
     FROM stock_indicators_daily i
