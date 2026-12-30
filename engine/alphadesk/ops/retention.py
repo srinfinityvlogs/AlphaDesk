@@ -143,3 +143,41 @@ def vacuum_tables(engine: Engine, *, full: bool = False) -> list[str]:
             done.append(table)
             logger.info("Vacuumed %s (full=%s)", table, full)
     return done
+
+
+_INDICATOR_REAL_COLUMNS = [
+    "ret_1d", "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
+    "sma_10", "sma_20", "sma_50", "sma_200",
+    "ema_10", "ema_20", "ema_21", "ema_50",
+    "rsi_14", "rs_rank", "at20_cr", "pct_from_52wh",
+    "ret_10d", "vol_ratio_20", "pct_from_ath", "gap_pct",
+    "range_10d_pct", "range_30d_pct", "range_60d_pct",
+]
+
+
+def convert_indicator_floats(engine: Engine) -> list[str]:
+    """Convert stock_indicators_daily float8 columns to real (4-byte).
+
+    adj_close stays double precision (price of record). Indicator values are
+    ratios/averages where float32 precision (~7 significant digits) is far
+    beyond display needs. Idempotent: only columns still double precision
+    are altered. Postgres only; returns converted column names.
+    """
+    if engine.dialect.name != "postgresql":
+        return []
+    converted = []
+    with engine.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'stock_indicators_daily' "
+            "AND data_type = 'double precision'"
+        )).scalars().all()
+        for col in _INDICATOR_REAL_COLUMNS:
+            if col in rows:
+                conn.execute(text(
+                    f"ALTER TABLE stock_indicators_daily "
+                    f"ALTER COLUMN {col} TYPE real USING {col}::real"))
+                converted.append(col)
+    if converted:
+        logger.info("Converted %d indicator columns to real", len(converted))
+    return converted

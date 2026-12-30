@@ -282,6 +282,8 @@ def _main() -> None:
     p_prune.add_argument("--deals-days", type=int, default=365)
     p_prune.add_argument("--concalls-days", type=int, default=365)
     p_prune.add_argument("--vacuum", action="store_true", help="VACUUM (ANALYZE) large tables after pruning")
+    p_prune.add_argument("--real-floats", action="store_true",
+                         help="Convert indicator float8 columns to 4-byte real (one-time, idempotent)")
     p_prune.add_argument("--vacuum-full", action="store_true",
                          help="VACUUM FULL large tables (returns space to Neon; brief lock per table)")
 
@@ -808,7 +810,7 @@ def _main() -> None:
                       f"indexes {idx / 1e6:8.1f}  rows ~{live:,}  dead ~{dead:,}")
 
     elif args.cmd == "prune-db":
-        from alphadesk.ops.retention import prune_database, vacuum_tables
+        from alphadesk.ops.retention import convert_indicator_floats, prune_database, vacuum_tables
 
         res = prune_database(
             engine,
@@ -821,6 +823,10 @@ def _main() -> None:
         print(f"Prune {'(dry-run) ' if res['dry_run'] else ''}total rows: {res['total_deleted']:,}")
         for table, n in res["deleted"].items():
             print(f"  {table:<28} {n:>10,}  (keep from {res['cutoffs'].get(table)})")
+        if args.real_floats and not args.dry_run:
+            converted = convert_indicator_floats(engine)
+            print(f"Converted to real: {len(converted)} column(s)"
+                  + (f" ({', '.join(converted)})" if converted else " (already real)"))
         if (args.vacuum or args.vacuum_full) and not args.dry_run:
             done = vacuum_tables(engine, full=args.vacuum_full)
             print(f"Vacuumed: {', '.join(done) if done else 'none (not Postgres)'}")
