@@ -272,6 +272,18 @@ def _main() -> None:
 
     sub.add_parser("health", help="Print DB row counts and dataset freshness status")
     sub.add_parser("db-sizes", help="Print Postgres table/index sizes (Neon storage audit)")
+    p_prune = sub.add_parser(
+        "prune-db",
+        help="Retention prune for Neon free tier (derived history only; prices never pruned)",
+    )
+    p_prune.add_argument("--dry-run", action="store_true", help="Count rows that would be deleted, delete nothing")
+    p_prune.add_argument("--indicators-sessions", type=int, default=250)
+    p_prune.add_argument("--derived-sessions", type=int, default=500)
+    p_prune.add_argument("--deals-days", type=int, default=365)
+    p_prune.add_argument("--concalls-days", type=int, default=365)
+    p_prune.add_argument("--vacuum", action="store_true", help="VACUUM (ANALYZE) large tables after pruning")
+    p_prune.add_argument("--vacuum-full", action="store_true",
+                         help="VACUUM FULL large tables (returns space to Neon; brief lock per table)")
 
     sub.add_parser(
         "revalidate-web",
@@ -316,7 +328,7 @@ def _main() -> None:
     # instead of as a traceback deep inside a command.
     ensure_connection(engine)
 
-    if args.cmd not in ("health", "db-sizes", "run-studies", "backfill-history", "alert-health",
+    if args.cmd not in ("health", "db-sizes", "prune-db", "run-studies", "backfill-history", "alert-health",
                         "check-alerts", "intraday-breadth", "backup", "restore",
                         "deliver-report", "export-report-pdf"):
         from alphadesk.pipeline import (  # noqa: F401
@@ -794,6 +806,24 @@ def _main() -> None:
             for name, tot, tbl, idx, live, dead in rows:
                 print(f"  {name:<36} total {tot / 1e6:8.1f} MB  table {tbl / 1e6:8.1f}  "
                       f"indexes {idx / 1e6:8.1f}  rows ~{live:,}  dead ~{dead:,}")
+
+    elif args.cmd == "prune-db":
+        from alphadesk.ops.retention import prune_database, vacuum_tables
+
+        res = prune_database(
+            engine,
+            indicators_sessions=args.indicators_sessions,
+            derived_sessions=args.derived_sessions,
+            deals_days=args.deals_days,
+            concalls_days=args.concalls_days,
+            dry_run=args.dry_run,
+        )
+        print(f"Prune {'(dry-run) ' if res['dry_run'] else ''}total rows: {res['total_deleted']:,}")
+        for table, n in res["deleted"].items():
+            print(f"  {table:<28} {n:>10,}  (keep from {res['cutoffs'].get(table)})")
+        if (args.vacuum or args.vacuum_full) and not args.dry_run:
+            done = vacuum_tables(engine, full=args.vacuum_full)
+            print(f"Vacuumed: {', '.join(done) if done else 'none (not Postgres)'}")
 
     elif args.cmd == "health":
         from sqlalchemy import func, select
