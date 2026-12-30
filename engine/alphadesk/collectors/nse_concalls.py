@@ -45,6 +45,10 @@ from alphadesk.models import Concall, Stock
 
 logger = logging.getLogger(__name__)
 _PYPDF_WARNED = False
+# Transcript PDFs from exchanges are often malformed; pypdf logs a warning per
+# dictionary entry, flooding sync output. Extraction failures are already
+# handled (empty text -> links-only), so keep pypdf at ERROR.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 NSE_ANNOUNCEMENTS_URL = "https://www.nseindia.com/api/corporate-announcements"
 SOURCE_CODE = "NSE_ANNOUNCEMENTS"
