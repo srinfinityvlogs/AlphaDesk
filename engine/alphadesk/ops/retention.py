@@ -172,12 +172,14 @@ def convert_indicator_floats(engine: Engine) -> list[str]:
             "WHERE table_schema = 'public' AND table_name = 'stock_indicators_daily' "
             "AND data_type = 'double precision'"
         )).scalars().all()
-        for col in _INDICATOR_REAL_COLUMNS:
-            if col in rows:
-                conn.execute(text(
-                    f"ALTER TABLE stock_indicators_daily "
-                    f"ALTER COLUMN {col} TYPE real USING {col}::real"))
-                converted.append(col)
+        # One ALTER with all columns = one table rewrite. Per-column ALTERs
+        # rewrite the table 25x and balloon Neon history storage.
+        todo = [c for c in _INDICATOR_REAL_COLUMNS if c in rows]
+        if todo:
+            actions = ", ".join(
+                f"ALTER COLUMN {c} TYPE real USING {c}::real" for c in todo)
+            conn.execute(text(f"ALTER TABLE stock_indicators_daily {actions}"))
+            converted = todo
     if converted:
         logger.info("Converted %d indicator columns to real", len(converted))
     return converted
