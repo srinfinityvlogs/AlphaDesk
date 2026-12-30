@@ -271,6 +271,7 @@ def _main() -> None:
     p_ib.add_argument("--interval", type=int, default=None, help="Seconds between samples in --loop mode (default: config 300)")
 
     sub.add_parser("health", help="Print DB row counts and dataset freshness status")
+    sub.add_parser("db-sizes", help="Print Postgres table/index sizes (Neon storage audit)")
 
     sub.add_parser(
         "revalidate-web",
@@ -315,7 +316,7 @@ def _main() -> None:
     # instead of as a traceback deep inside a command.
     ensure_connection(engine)
 
-    if args.cmd not in ("health", "run-studies", "backfill-history", "alert-health",
+    if args.cmd not in ("health", "db-sizes", "run-studies", "backfill-history", "alert-health",
                         "check-alerts", "intraday-breadth", "backup", "restore",
                         "deliver-report", "export-report-pdf"):
         from alphadesk.pipeline import (  # noqa: F401
@@ -772,6 +773,27 @@ def _main() -> None:
             f"Restore complete: {res['rows_read']:,} row(s) across {res['tables']} table(s) "
             f"in {res['duration_s']}s (replace={res['replaced']})"
         )
+
+    elif args.cmd == "db-sizes":
+        from sqlalchemy import text
+
+        with engine.connect() as conn:
+            total = conn.execute(text("SELECT pg_database_size(current_database())")).scalar_one()
+            print(f"Database total: {total / 1e6:.1f} MB")
+            rows = conn.execute(text(
+                "SELECT relname, pg_total_relation_size(c.oid) AS total_bytes, "
+                "pg_relation_size(c.oid) AS table_bytes, "
+                "pg_indexes_size(c.oid) AS index_bytes, "
+                "COALESCE(s.n_live_tup, 0) AS live_rows "
+                "FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
+                "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                "ORDER BY total_bytes DESC"
+            )).all()
+            for name, tot, tbl, idx, live in rows:
+                print(f"  {name:<36} total {tot / 1e6:8.1f} MB  table {tbl / 1e6:8.1f}  "
+                      f"indexes {idx / 1e6:8.1f}  rows ~{live:,}")
 
     elif args.cmd == "health":
         from sqlalchemy import func, select
