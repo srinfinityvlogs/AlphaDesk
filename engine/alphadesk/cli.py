@@ -784,16 +784,16 @@ def _main() -> None:
                 "SELECT c.relname, pg_total_relation_size(c.oid) AS total_bytes, "
                 "pg_relation_size(c.oid) AS table_bytes, "
                 "pg_indexes_size(c.oid) AS index_bytes, "
-                "COALESCE(s.n_live_tup, 0) AS live_rows "
+                "COALESCE(s.n_live_tup, 0) AS live_rows, COALESCE(s.n_dead_tup, 0) AS dead_rows "
                 "FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
                 "WHERE n.nspname = 'public' AND c.relkind = 'r' "
                 "ORDER BY total_bytes DESC"
             )).all()
-            for name, tot, tbl, idx, live in rows:
+            for name, tot, tbl, idx, live, dead in rows:
                 print(f"  {name:<36} total {tot / 1e6:8.1f} MB  table {tbl / 1e6:8.1f}  "
-                      f"indexes {idx / 1e6:8.1f}  rows ~{live:,}")
+                      f"indexes {idx / 1e6:8.1f}  rows ~{live:,}  dead ~{dead:,}")
 
     elif args.cmd == "health":
         from sqlalchemy import func, select
