@@ -781,7 +781,7 @@ def _main() -> None:
             total = conn.execute(text("SELECT pg_database_size(current_database())")).scalar_one()
             print(f"Database total: {total / 1e6:.1f} MB")
             rows = conn.execute(text(
-                "SELECT relname, pg_total_relation_size(c.oid) AS total_bytes, "
+                "SELECT c.relname, pg_total_relation_size(c.oid) AS total_bytes, "
                 "pg_relation_size(c.oid) AS table_bytes, "
                 "pg_indexes_size(c.oid) AS index_bytes, "
                 "COALESCE(s.n_live_tup, 0) AS live_rows "
