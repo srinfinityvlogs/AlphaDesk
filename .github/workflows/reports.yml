@@ -3,23 +3,26 @@ name: Automated reports
 # Phase 5 — AlphaDesk automated report editions (report_v1.0).
 # All schedule slots are IST (UTC+5:30) on weekdays; the engine itself checks the NSE
 # market calendar and skips weekends/holidays cleanly.
-#   08:30 IST morning pre-market  -> 03:00 UTC
-#   16:15 IST preliminary         -> 10:45 UTC
-#   20:00 IST final               -> 14:30 UTC
+#   08:30 IST morning pre-market
+#   16:15 IST preliminary
+#   20:00 IST final
+#
+# The clock lives in the Cloudflare Worker at workers/report-scheduler, which
+# calls workflow_dispatch at those IST times with report_type, report_date and
+# send_telegram. GitHub's native `schedule:` trigger is intentionally NOT used:
+# in 2026 scheduled runs were consistently 6-10+ hours late, which rolled the
+# final edition past midnight and onto the next day's date.
+# Manual workflow_dispatch stays available (Actions → Automated reports → Run workflow).
 #
 # Required repository secret: DATABASE_URL (Neon Postgres).
 # Optional secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, UPSTOX_ANALYTICS_TOKEN.
 # Optional variable: APP_BASE_URL (used for links inside Telegram messages).
 
 on:
-  schedule:
-    - cron: "0 3 * * 1-5"   # 08:30 IST — morning pre-market
-    - cron: "45 10 * * 1-5" # 16:15 IST — preliminary post-market
-    - cron: "30 14 * * 1-5" # 20:00 IST — final post-market
   workflow_dispatch:
     inputs:
       report_type:
-        description: "Edition to generate (auto picks the slot from the current IST time)"
+        description: "Edition to generate (auto uses the current IST clock)"
         required: true
         default: auto
         type: choice
@@ -43,12 +46,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: alphadesk-reports-${{ github.event.schedule || inputs.report_type || 'manual' }}
+  group: alphadesk-reports-${{ inputs.report_type || 'manual' }}-${{ inputs.report_date || 'today' }}
   cancel-in-progress: false
 
 jobs:
   generate:
-    name: Generate ${{ inputs.report_type || github.event.schedule }} edition
+    name: Generate ${{ inputs.report_type || 'auto' }} edition
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -61,6 +64,9 @@ jobs:
       UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
       APP_BASE_URL: ${{ vars.APP_BASE_URL }}
       APP_TIMEZONE: Asia/Kolkata
+      DISPATCH_REPORT_TYPE: ${{ inputs.report_type }}
+      DISPATCH_REPORT_DATE: ${{ inputs.report_date }}
+      DISPATCH_SEND_TELEGRAM: ${{ inputs.send_telegram }}
 
     steps:
       - name: Checkout
@@ -76,23 +82,14 @@ jobs:
       - name: Install engine
         run: pip install -e ./engine
 
-      - name: Resolve edition type
+      - name: Resolve edition type and report date
         id: slot
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            req="${{ inputs.report_type }}"
-          else
-            case "${{ github.event.schedule }}" in
-              "0 3 * * 1-5") req="morning" ;;
-              "45 10 * * 1-5") req="prelim" ;;
-              "30 14 * * 1-5") req="final" ;;
-              *) req="auto" ;;
-            esac
-          fi
+          req="${DISPATCH_REPORT_TYPE:-auto}"
           if [ "$req" = "auto" ] || [ -z "$req" ]; then
-            # Resolve from the current IST clock: before 12:00 -> morning, before 18:15 -> prelim, else final.
+            # Manual fallback only; the Worker always sends an explicit edition.
             now_hm=$(TZ=Asia/Kolkata date +%H%M)
             now_hm=$((10#$now_hm))
             if [ "$now_hm" -lt 1200 ]; then
@@ -103,8 +100,32 @@ jobs:
               req="final"
             fi
           fi
+          case "$req" in
+            morning|prelim|final) ;;
+            *)
+              echo "::error::Unsupported report_type: $req"
+              exit 1
+              ;;
+          esac
+
+          rdate="${DISPATCH_REPORT_DATE:-}"
+          if [ -z "$rdate" ]; then
+            rdate=$(TZ=Asia/Kolkata date +%F)
+          fi
+          if ! [[ "$rdate" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::report_date must be YYYY-MM-DD (got: $rdate)"
+            exit 1
+          fi
+          # Reject impossible dates (e.g. 2026-02-31) before the engine sees them.
+          parsed_date=$(date -u -d "$rdate" +%F 2>/dev/null || true)
+          if [ "$parsed_date" != "$rdate" ]; then
+            echo "::error::report_date is not a valid calendar date: $rdate"
+            exit 1
+          fi
+
           echo "report_type=$req" >> "$GITHUB_OUTPUT"
-          echo "Resolved edition: $req (IST now: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M %Z'))"
+          echo "report_date=$rdate" >> "$GITHUB_OUTPUT"
+          echo "Resolved edition: $req for $rdate (IST now: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M %Z'))"
 
       - name: Verify database secret
         shell: bash
@@ -116,13 +137,13 @@ jobs:
 
       - name: Generate report edition
         shell: bash
+        env:
+          RESOLVED_REPORT_TYPE: ${{ steps.slot.outputs.report_type }}
+          RESOLVED_REPORT_DATE: ${{ steps.slot.outputs.report_date }}
         run: |
           set -euo pipefail
-          args=(generate-report --type "${{ steps.slot.outputs.report_type }}")
-          if [ -n "${{ inputs.report_date }}" ]; then
-            args+=(--date "${{ inputs.report_date }}")
-          fi
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.send_telegram }}" != "true" ]; then
+          args=(generate-report --type "$RESOLVED_REPORT_TYPE" --date "$RESOLVED_REPORT_DATE")
+          if [ "${DISPATCH_SEND_TELEGRAM:-true}" != "true" ]; then
             args+=(--no-telegram)
           fi
           echo "Running: alphadesk ${args[*]}"

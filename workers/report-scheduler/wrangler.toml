@@ -1,0 +1,21 @@
+name = "alphadesk-report-scheduler"
+main = "src/index.js"
+compatibility_date = "2026-12-31"
+workers_dev = true
+
+# Cloudflare Workers Free allows 5 cron triggers per account and other Workers
+# already use 4, so this Worker registers ONE trigger: every 15 minutes UTC on
+# weekdays. Its scheduled handler is a no-op except at the three intended IST
+# slots (IST = UTC+5:30, all quarter-hour aligned):
+#   03:00 UTC = 08:30 IST -> morning
+#   10:45 UTC = 16:15 IST -> prelim
+#   14:30 UTC = 20:00 IST -> final
+# The Worker calls the GitHub Actions workflow named in WORKFLOW_FILE via
+# workflow_dispatch, passing the explicit edition and IST report date.
+[triggers]
+crons = ["*/15 * * * 1-5"]
+
+[vars]
+GITHUB_REPO = "srinfinityvlogs/AlphaDesk"
+GITHUB_REF = "main"
+WORKFLOW_FILE = "reports.yml"

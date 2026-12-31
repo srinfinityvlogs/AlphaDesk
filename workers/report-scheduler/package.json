@@ -1,0 +1,12 @@
+{
+  "name": "alphadesk-report-scheduler",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker cron scheduler that dispatches AlphaDesk report editions in GitHub Actions at fixed IST times.",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy"
+  }
+}

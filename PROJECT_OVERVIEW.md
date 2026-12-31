@@ -66,6 +66,6 @@ Build a practical, fast, accurate, **personal-use Indian Equity Market Intellige
 | [DATABASE_SCHEMA.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATABASE_SCHEMA.md) | Entities, ER diagram, tables, indexes, and storage budget math |
 | [DATA_PIPELINE.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DATA_PIPELINE.md) | Pipeline contract, schedules, IST holiday gating, Data Health, report engine, Phase 6 archive & study runner |
 | [DEVELOPMENT_ROADMAP.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEVELOPMENT_ROADMAP.md) | Phase 0–8 roadmap, Phase 1 detailed scope, as-built notes per phase and Risk Assessment |
-| [DEPLOYMENT.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEPLOYMENT.md) | GitHub Actions report schedule, Vercel + Neon deployment, local Mac NSE cron, Upstox token and Telegram setup |
+| [DEPLOYMENT.md](file:///Users/travelandfood/Desktop/Alpha%20Project/DEPLOYMENT.md) | Cloudflare Worker report scheduler → GitHub Actions `workflow_dispatch`, Vercel + Neon deployment, local Mac NSE cron, Upstox token and Telegram setup |
 | [IMPLEMENTATION_STATUS.md](file:///Users/travelandfood/Desktop/Alpha%20Project/IMPLEMENTATION_STATUS.md) | Living progress tracker across phases |
 | [CHANGELOG.md](file:///Users/travelandfood/Desktop/Alpha%20Project/CHANGELOG.md) | Chronological project changelog |

@@ -5,7 +5,7 @@ Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; P
 | Piece | Where it runs | Free tier | Role |
 |---|---|---|---|
 | Postgres | **Neon** (`dry-surf-96033740`, Postgres 18.7) | 1 GB storage | Single shared database for the engine and the web app |
-| Source + scheduler | **GitHub** (`srinfinityvlogs/AlphaDesk`) + **GitHub Actions** | 2,000 min/month private (unlimited public) | Version control + runs the three report editions on time |
+| Source + scheduler | **GitHub** (`srinfinityvlogs/AlphaDesk`) + **GitHub Actions** + **Cloudflare Worker** (`alphadesk-report-scheduler`) | GitHub public unlimited; Workers Free 100k req/day | Version control; the Worker's Cron Trigger dispatches the report workflow at fixed IST times |
 | Web app | **Vercel** (Next.js 15) — Cloudflare Pages optional | Hobby plan | Serves the dashboard, market data studies, reports archive/reader, watchlist/journal, ops panel and JSON APIs; optional PIN gate |
 | Report writer | **`alphadesk generate-report`** in Actions | — | Deterministic Python engine; writes immutable rows to Neon |
 | NSE EOD ingestion | **Your Mac** (cron / `launchd`) | — | NSE blocks datacenter IPs, so daily NSE fetches must come from a residential connection |
@@ -13,14 +13,14 @@ Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; P
 | Phase 7 ops | **Your Mac** (cron) | — | `alphadesk alert-health` (Telegram digest on new/changed issues), `alphadesk backup` (local gzip JSONL archives, last 7 kept) |
 
 ```
- Mac (cron ~19:30–19:50 IST)                 GitHub Actions (UTC cron)                     Vercel
- ───────────────────────────                 ─────────────────────────                     ──────
- alphadesk daily          ──►  Neon Postgres ◄── alphadesk generate-report ──►  Neon  ──►  Next.js web
- alphadesk sync-flows     ──►  (one database)     08:30 / 16:15 / 20:00 IST               / /reports / /market-data / /watchlist / /journal /api/*
- alphadesk alert-health   ──►  Telegram (new/changed issues only)
- alphadesk backup         ──►  data/backups/*.jsonl.gz (local, git-ignored)
+ Mac (cron ~19:30–19:50 IST)              Cloudflare Worker cron (08:30 / 16:15 / 20:00 IST)
+ ───────────────────────────              ──► GitHub Actions (workflow_dispatch) ──► Vercel (reads Neon)
+ alphadesk daily       ──► Neon Postgres ◄── alphadesk generate-report ──► Neon
+ alphadesk sync-flows  ──► (one database)                                  /reports /market-data /watchlist /journal /api/*
+ alphadesk alert-health ──► Telegram (new/changed issues only)
+ alphadesk backup      ──► data/backups/*.jsonl.gz (local, git-ignored)
  alphadesk backfill-history → local Parquet
- alphadesk run-studies    ──►  Neon research_studies snapshots
+ alphadesk run-studies ──► Neon research_studies snapshots
 ```
 
 The reports only **read** Neon plus public Yahoo Finance / RSS. They therefore work from GitHub
@@ -35,7 +35,8 @@ persisted Neon snapshots. Phase 7 health alerts and backups also run **on the Ma
 
 | Path | Purpose |
 |---|---|
-| `.github/workflows/reports.yml` | Scheduled report generation (3 weekday crons + manual dispatch). **Only workflow** — Phase 6 archive/studies and Phase 7 ops are local-Mac only |
+| `.github/workflows/reports.yml` | Report generation (`workflow_dispatch` only; native `schedule:` removed because GitHub Actions cron arrived 6–10 h late in Dec 2026). **Only workflow** — Phase 6 archive/studies and Phase 7 ops are local-Mac only |
+| `workers/report-scheduler/` | Cloudflare Worker (`alphadesk-report-scheduler`) — weekday Cron Trigger `*/15 * * * 1-5` (UTC) that dispatches `reports.yml` at 08:30 / 16:15 / 20:00 IST with the explicit edition and IST report date; unit tests + `wrangler.toml` |
 | `.env.example` | Every environment variable with notes (incl. `APP_ACCESS_PIN` and Telegram health alerts) |
 | `engine/pyproject.toml` | Engine package installed in Actions with `pip install -e ./engine` |
 | `engine/alphadesk/research/` | Phase 6 `study_v1.0` archive builder (`backfill-history`) + DuckDB 2.0.1 study runner (`run-studies`) |
@@ -89,6 +90,8 @@ In the GitHub repo: **Settings → Secrets and variables → Actions**.
 `DATABASE_URL` is the same string as in your local root `.env`. The workflow fails fast with a
 clear message if it is missing. (`APP_ACCESS_PIN` is a **Vercel** env var for the web app — it is not needed in Actions.)
 
+The **Cloudflare Worker** holds its own secret `GITHUB_TOKEN` (not a GitHub Actions secret) — a GitHub token with `repo` + `workflow` scopes (or a fine-grained PAT with Actions read/write on `AlphaDesk`) used to call `workflow_dispatch`. It is already configured; rotate it with `gh auth token | npx wrangler secret put GITHUB_TOKEN` from `workers/report-scheduler/`.
+
 ### 2.3 Check the workflow
 
 1. **Actions → Automated reports → Run workflow**.
@@ -98,21 +101,30 @@ clear message if it is missing. (`APP_ACCESS_PIN` is a **Vercel** env var for th
 4. Re-running the same type/date immediately is a **no-op** (`NO_CHANGE`) because the content hash
    is unchanged — that is the immutability guarantee working.
 
-Schedule (all weekdays, IST = UTC+5:30):
+Schedule (all weekdays, IST = UTC+5:30) is driven by the **Cloudflare Worker** `workers/report-scheduler`, not by GitHub's native `schedule:` trigger. In December 2026 GitHub's scheduled runs consistently arrived **6–10 hours late** (the 20:00 final landed after midnight and rolled onto the next day's report date), so `reports.yml` is now `workflow_dispatch`-only and the clock lives in the free Worker.
 
-| Edition | IST | UTC cron in `reports.yml` | `report_type` |
+- The Worker has a single Cron Trigger, `*/15 * * * 1-5` (UTC) — Cloudflare Workers Free allows 5 triggers per account and other Workers already use 4. Every tick is a cheap no-op except these three IST slots, where it calls GitHub's `workflow_dispatch` API with `report_type`, `report_date` (the IST date of the scheduled trigger) and `send_telegram=true`:
+
+| Edition | IST | UTC slot | `report_type` (stored type) |
 |---|---|---|---|
-| 8AM pre-market | 08:30 | `0 3 * * 1-5` | `8am` (stored `MORNING`) |
-| Preliminary post-market | 16:15 | `45 10 * * 1-5` | `prelim` |
-| Full Day post-market | 20:00 | `30 14 * * 1-5` | `full-day` (stored `FINAL`) |
-| Weekly wrap | Sat 09:00 | `30 3 * * 6` | `weekly` (keys on Friday's session) |
+| 8AM pre-market | 08:30 | 03:00 | `morning` (`MORNING`) |
+| Preliminary post-market | 16:15 | 10:45 | `prelim` (`PRELIM`) |
+| Full Day post-market | 20:00 | 14:30 | `final` (`FINAL`) |
 
-The engine checks `market_calendar`; weekends and NSE holidays are skipped cleanly (no empty rows).
-By default every new revision with `send_telegram` enabled sends a Telegram summary only if both
-Telegram secrets are configured.
+- The IST date is computed from `event.scheduledTime`, so even a late invocation cannot roll the report onto the next day; GitHub starts the run within about a minute. The workflow validates `report_date` (real calendar date) and always calls `generate-report --type … --date …`.
+- The engine checks `market_calendar`; weekends and NSE holidays are skipped cleanly (no empty rows). Weekly wrap remains a manual local command (`alphadesk generate-report --type weekly`; `workflow_dispatch` offers `auto`/`morning`/`prelim`/`final`).
+- By default every new revision with `send_telegram` enabled sends a Telegram summary only if both Telegram secrets are configured.
 
-> GitHub cron can be delayed by a few minutes at busy times; that is fine. The slot label inside
-> the report is fixed (`08:30 IST Pre-Market`, `16:15 IST Preliminary`, `20:00 IST Full Day`, `Weekly Wrap`).
+Worker operations (from `workers/report-scheduler/`):
+
+```bash
+node --test                                                         # 11 unit tests (schedule mapping, dispatch, retries, no-op ticks)
+npx wrangler@latest deploy                                          # deploy code / cron changes
+gh auth token | npx wrangler@latest secret put GITHUB_TOKEN         # rotate the GitHub token (needs repo + workflow scopes)
+curl -s https://alphadesk-report-scheduler.srinfinityvlogs.workers.dev/health   # token_configured must be true
+```
+
+The deployed Worker is `https://alphadesk-report-scheduler.srinfinityvlogs.workers.dev` (`/health` never exposes the token). Its Cron Trigger was confirmed via the Cloudflare API and the secret `GITHUB_TOKEN` is set. The workflow file must be pushed to `main` for dispatches to use the explicit inputs.
 
 ### 2.4 Deploy the web app on Vercel (recommended)
 
@@ -251,6 +263,7 @@ What each line does and why the order matters:
 Notes:
 
 - **Install the lines** with `crontab -e` (or `crontab -l > /tmp/cron.txt`, edit, `crontab /tmp/cron.txt`). `crontab -l` prints the active entries. `cron` needs Full Disk Access / permission to read the project folder on recent macOS (“cron would like to access files…”); grant it once, or run a quick manual test: `cd engine && .venv/bin/alphadesk alert-health --dry-run`.
+- **Known issue (2026-12-31):** the installed weekday cron lines are failing with `/bin/sh: .venv/bin/alphadesk: Operation not permitted` while the project lives under `Desktop` — macOS privacy protection is blocking `cron`. Grant **Full Disk Access** to `/usr/sbin/cron` in System Settings → Privacy & Security, then run `alphadesk daily` (and `sync-flows`) manually to catch up the missing sessions (latest stored EOD was 2026-12-29). Moving the project out of `Desktop` also avoids it. This affects local data freshness only — report delivery is cloud-only (Cloudflare Worker → GitHub Actions).
 - **If you use the `launchd` template instead**, it runs only `daily`. Either add the cron lines for the rest (duplicating `daily` is harmless but remove one) or duplicate the plist with additional `StartCalendarInterval` entries for `sync-flows`, `alert-health` and `backup`.
 - `daily` is safe to run earlier too: it defers today's session until after the NSE publish window and catches up missed evenings with its 7-day lookback.
 - Optional belt-and-braces: add a local 19:55 IST `alphadesk generate-report --type final` — the 20:00 GitHub Action will then simply return `NO_CHANGE` if nothing changed, or create revision 2 if flows arrived between the two runs.
@@ -629,6 +642,7 @@ curl -s https://<your-app>/api/breadth | head -c 400
 - [ ] **Access gate (if `APP_ACCESS_PIN` set):** logged-out browser is redirected to `/login`; wrong PIN shows “Incorrect PIN.”; correct PIN lands on the page you asked for; API without cookie returns `401`; footer shows **Lock app** and it returns you to `/login`. With `APP_ACCESS_PIN` unset, `/login` says the gate is off and everything is open.
 - [ ] `/flows` cash tab offers the segment selector (`CASH_PROVISIONAL` 1 session vs `NSE_CASH` 30 sessions) and never blends them.
 - [ ] Actions run from §2.3 completes and a new row appears in `/reports`.
+- [ ] Worker `/health` shows `token_configured: true`; on the next weekday the GitHub run created at 08:30 / 16:15 / 20:00 IST carries `report_date` equal to that IST date (no midnight rollover).
 - [ ] Re-running the same edition returns `NO_CHANGE`.
 - [ ] On a weekday after ~19:00 IST, the 20:00 final is `Final Verified` (if the Mac ingested EOD and flows); otherwise it is `Final Edition — Inputs Pending` with the gaps listed.
 
@@ -657,9 +671,9 @@ curl -s https://<your-app>/api/breadth | head -c 400
 | **A watchlist symbol shows stale or unpriced** | It has no stored EOD close for the latest session yet (new listing, suspended, or data gap) — it is counted under “Stale / unpriced” and shows “—”, never a guessed price. |
 | `sync-flows` stores tiny Upstox values or `upstox_error` | Upstox returns ₹ crore directly; check the token has not expired and that the collector stores values as received (no `1e7` scaling). The combined `CASH_PROVISIONAL` segment is unaffected. |
 | Telegram not sending report pushes | Both secrets must be set; message goes only when status is `CREATED` (not `NO_CHANGE`); check the action log line `telegram:`. |
-| GH cron delayed | Normal on shared runners; run `workflow_dispatch` manually if an edition is urgent. |
+| Report editions late / missing or mis-dated | Native GitHub `schedule:` is intentionally removed (it ran 6–10 h late in Dec 2026). Check the Worker `/health` (`token_configured: true`), its Cron Trigger `*/15 * * * 1-5`, and GitHub Actions runs triggered via `workflow_dispatch` near 08:30/16:15/20:00 IST. If the `GITHUB_TOKEN` secret expired, rotate it with `wrangler secret put`. |
 | Strict TLS errors locally | The engine uses `certifi` explicitly for RSS/Telegram; if you override `SSL_CERT_FILE` in your shell, unset it. |
-| `crontab` jobs never run | Check `date` shows IST (`Asia/Kolkata`), check `crontab -l`, grant cron Full Disk Access in macOS System Settings → Privacy & Security, and read the `data/*_cron.log` files. |
+| `crontab` jobs never run | Check `date` shows IST (`Asia/Kolkata`), `crontab -l`, and `data/*_cron.log`. If a log says `/bin/sh: .venv/bin/alphadesk: Operation not permitted`, macOS is blocking cron access to Desktop: grant **Full Disk Access** to `/usr/sbin/cron` (System Settings → Privacy & Security) or move the project off Desktop. |
 | Cron keeps writing / messaging after you stopped using the Mac runs | You have not removed the crontab entries yet — see the removal instructions at the end of §3. |
 
 ---

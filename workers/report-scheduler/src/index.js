@@ -1,0 +1,199 @@
+/**
+ * Cloudflare Worker: AlphaDesk report scheduler.
+ *
+ * Fires on three weekday cron triggers (08:30 / 16:15 / 20:00 IST) and calls
+ * GitHub's workflow_dispatch API for .github/workflows/reports.yml with an
+ * explicit edition and IST report date. Report generation and Telegram push
+ * stay in GitHub Actions; only the clock lives here, avoiding GitHub Actions
+ * `schedule` delays (observed 6-10+ hours late in 2026).
+ */
+
+import { resolveScheduledDispatch } from "./schedule.js";
+
+const DEFAULT_WORKFLOW_FILE = "reports.yml";
+const DEFAULT_REF = "main";
+const GITHUB_API_VERSION = "2022-11-28";
+const MAX_ATTEMPTS = 3;
+const RETRY_BASE_MS = 500;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Validate Worker bindings and return the dispatch target.
+ * @param {Record<string, string | undefined>} env
+ */
+export function readConfig(env) {
+  const repo = (env.GITHUB_REPO || "").trim();
+  const token = (env.GITHUB_TOKEN || "").trim();
+  const ref = (env.GITHUB_REF || DEFAULT_REF).trim() || DEFAULT_REF;
+  const workflow = (env.WORKFLOW_FILE || DEFAULT_WORKFLOW_FILE).trim() || DEFAULT_WORKFLOW_FILE;
+
+  if (!repo) {
+    throw new Error("GITHUB_REPO is not configured");
+  }
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    throw new Error("GITHUB_REPO must look like owner/repo");
+  }
+  if (!token) {
+    throw new Error("GITHUB_TOKEN secret is not configured");
+  }
+  return { repo, token, ref, workflow };
+}
+
+/**
+ * Trigger one workflow_dispatch run. Retries transient failures (network,
+ * 408/429/5xx) and does not retry authentication/validation failures.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @param {{reportType: string, reportDate: string}} payload
+ * @param {{fetchImpl?: typeof fetch, sleepImpl?: (ms: number) => Promise<void>}} [options]
+ */
+export async function dispatchReport(env, payload, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const sleepImpl = options.sleepImpl || sleep;
+  const { repo, token, ref, workflow } = readConfig(env);
+  const { reportType, reportDate } = payload;
+
+  const [owner, name] = repo.split("/");
+  const url =
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}` +
+    `/actions/workflows/${encodeURIComponent(workflow)}/dispatches`;
+  const body = JSON.stringify({
+    ref,
+    inputs: {
+      report_type: reportType,
+      report_date: reportDate,
+      send_telegram: "true",
+    },
+  });
+
+  let lastError;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "User-Agent": "alphadesk-report-scheduler",
+          "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        },
+        body,
+      });
+
+      if (response.ok) {
+        const result = {
+          dispatched: true,
+          status: response.status,
+          repo,
+          ref,
+          workflow,
+          reportType,
+          reportDate,
+        };
+        console.log(JSON.stringify({ event: "report_dispatch", ...result }));
+        return result;
+      }
+
+      let detail = "";
+      try {
+        detail = (await response.text()).slice(0, 500);
+      } catch {
+        detail = "";
+      }
+      lastError = new Error(
+        `GitHub workflow_dispatch failed with HTTP ${response.status}` +
+          (detail ? `: ${detail}` : ""),
+      );
+      const retryable =
+        response.status === 408 || response.status === 429 || response.status >= 500;
+      if (!retryable) {
+        break;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+    if (attempt < MAX_ATTEMPTS) {
+      await sleepImpl(RETRY_BASE_MS * attempt);
+    }
+  }
+  throw lastError;
+}
+
+/** Health/page endpoint — confirms configuration without exposing secrets. */
+function healthResponse(env) {
+  return new Response(
+    JSON.stringify({
+      service: "alphadesk-report-scheduler",
+      ok: true,
+      repo: env.GITHUB_REPO || null,
+      ref: env.GITHUB_REF || DEFAULT_REF,
+      workflow: env.WORKFLOW_FILE || DEFAULT_WORKFLOW_FILE,
+      token_configured: Boolean((env.GITHUB_TOKEN || "").trim()),
+      schedules_ist: {
+        morning: "08:30 Mon-Fri",
+        prelim: "16:15 Mon-Fri",
+        final: "20:00 Mon-Fri",
+      },
+    }),
+    {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    },
+  );
+}
+
+export default {
+  async scheduled(event, env, ctx) {
+    let payload;
+    try {
+      payload = resolveScheduledDispatch(event.cron, event.scheduledTime);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "report_dispatch_error",
+          stage: "resolve",
+          cron: event.cron,
+          scheduledTime: event.scheduledTime,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      throw error;
+    }
+    if (payload === null) {
+      // Polling trigger outside the three report slots — expected no-op.
+      return undefined;
+    }
+    try {
+      const result = await dispatchReport(env, payload);
+      return result;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "report_dispatch_error",
+          stage: "dispatch",
+          cron: event.cron,
+          scheduledTime: event.scheduledTime,
+          ...payload,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      // Throwing marks the cron invocation as failed in Cloudflare logs/metrics.
+      throw error;
+    } finally {
+      void ctx;
+    }
+  },
+
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET") {
+      return healthResponse(env);
+    }
+    return new Response(JSON.stringify({ error: "Not found" }), {
+      status: 404,
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+  },
+};
