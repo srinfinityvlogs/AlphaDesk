@@ -314,6 +314,29 @@ def test_summarize_existing_concalls_backfills_and_upgrades(engine):
         assert row.summary_json["sections"]["guidance"] == ["new AI point"]
 
 
+def test_summarize_existing_concalls_skips_key_points_only_summary(engine):
+    client = FakeClient([TRANSCRIPT])
+    with engine.begin() as conn:
+        sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                      summarise=False)
+    with Session(engine) as s:
+        row = s.execute(
+            select(Concall).where(Concall.call_date == date(2026, 12, 22))
+        ).scalar_one()
+        row.summary_json = {
+            "method": "llm", "version": "llm_v1",
+            "sections": {}, "key_quotes": ["point"],
+        }
+        s.commit()
+    calls = []
+    with engine.begin() as conn:
+        res = summarize_existing_concalls(
+            conn, client, summariser=lambda t, c: calls.append(1),
+            limit=40, upgrade_extractive=True,
+        )
+    assert res["attempted"] == 0 and not calls
+
+
 def test_summarize_existing_concalls_none_result_not_stored(engine):
     client = FakeClient([TRANSCRIPT])
     with engine.begin() as conn:

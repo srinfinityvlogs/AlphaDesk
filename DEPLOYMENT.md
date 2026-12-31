@@ -290,6 +290,17 @@ and caps new/upgraded summaries per run (`--limit`, default 40) — repeat it to
 drain a backlog without hammering a free-tier LLM quota. `sync-concalls` also
 accepts `--max-summaries N` (default 40) and `--no-summaries`.
 
+**Current status (2026-12-31):** all 295 stored transcripts have an LLM summary
+(290 `gemini-3.5-flash-lite`, 5 Groq `openai/gpt-oss-120b`); root `.env` holds
+both keys with `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.5-flash-lite` active.
+Groq's free tier is 8,000 tokens/minute — default 18k-char prompts (~4–5k
+tokens each) hit HTTP 429 quickly, so use Gemini for bulk runs or lower
+`LLM_MAX_INPUT_CHARS`. Provider model ids are retired often; if you get HTTP
+404, list the key's models and update `LLM_MODEL`. Notice-only PDFs yield empty
+sections with key points; a summary with `sections` or `key_quotes` counts as
+present and is not re-generated unless it is still extractive with an LLM key
+configured.
+
 > ### ⚠️ Remove these cron entries when local Mac runs are no longer needed
 >
 > These entries keep running every weekday/weekend for as long as they are in your crontab — writing to Neon, sending Telegram messages and creating backup archives on the Mac. **When you no longer need local-Mac runs** (for example you move ingestion to another machine, pause the project, or stop paying attention to it), remove them:

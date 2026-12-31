@@ -351,6 +351,13 @@ def merge_filings(filings: list[dict[str, Any]]) -> dict[tuple[str, date], dict[
     return merged
 
 
+def _has_summary(summary: Any) -> bool:
+    """A stored summary is usable when it carries sections or key points."""
+    return isinstance(summary, dict) and bool(
+        summary.get("sections") or summary.get("key_quotes")
+    )
+
+
 def sync_concalls(
     conn: Connection,
     client: PoliteHttpClient,
@@ -406,7 +413,7 @@ def sync_concalls(
                                             Concall.call_date == row["call_date"])
         ).mappings().one_or_none()
         existing_summary = existing["summary_json"] if existing else None
-        has_summary = isinstance(existing_summary, dict) and bool(existing_summary.get("sections"))
+        has_summary = _has_summary(existing_summary)
         summary = existing_summary
         transcript_url = row["transcript_url"] or (existing["transcript_url"] if existing else None)
         needs_summary = (
@@ -502,7 +509,7 @@ def summarize_existing_concalls(
     max_attempts = max(0, limit) + 20
     for row in rows:
         existing = row["summary_json"]
-        has_summary = isinstance(existing, dict) and bool(existing.get("sections"))
+        has_summary = _has_summary(existing)
         if has_summary and not (upgrade_extractive and existing.get("method") != "llm"):
             continue
         if created + upgraded >= max(0, limit) or attempted >= max_attempts:
