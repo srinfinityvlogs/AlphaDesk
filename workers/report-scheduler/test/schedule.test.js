@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import worker, { dispatchReport } from "../src/index.js";
+import worker, { dispatchReport, triggerIngest } from "../src/index.js";
 import {
   DIRECT_SCHEDULES,
   POLLING_CRON,
@@ -13,23 +13,38 @@ const ENV = {
   GITHUB_REF: "main",
   WORKFLOW_FILE: "reports.yml",
   GITHUB_TOKEN: "test-token",
+  INGEST_URL: "https://example.instabox.tech",
+  INGEST_TOKEN: "ingest-test-token",
 };
 
 test("polling cron dispatches the three IST report slots with the IST date", () => {
   // 2026-12-31 03:00 UTC = 08:30 IST same day
   assert.deepEqual(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T03:00:00Z")),
-    { reportType: "morning", reportDate: "2026-12-31" },
+    { kind: "report", reportType: "morning", reportDate: "2026-12-31" },
   );
   // 2026-12-31 10:45 UTC = 16:15 IST same day
   assert.deepEqual(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T10:45:00Z")),
-    { reportType: "prelim", reportDate: "2026-12-31" },
+    { kind: "report", reportType: "prelim", reportDate: "2026-12-31" },
   );
   // 2026-12-31 14:30 UTC = 20:00 IST same day
   assert.deepEqual(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T14:30:00Z")),
-    { reportType: "final", reportDate: "2026-12-31" },
+    { kind: "report", reportType: "final", reportDate: "2026-12-31" },
+  );
+});
+
+test("polling cron triggers the two IST ingestion slots", () => {
+  // 14:00 UTC = 19:30 IST -> daily ingestion
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T14:00:00Z")),
+    { kind: "ingest", task: "daily", reportDate: "2026-12-31" },
+  );
+  // 14:15 UTC = 19:45 IST -> flows ingestion
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T14:15:00Z")),
+    { kind: "ingest", task: "flows", reportDate: "2026-12-31" },
   );
 });
 
@@ -37,7 +52,7 @@ test("polling cron is a no-op at every other quarter-hour tick", () => {
   for (const iso of [
     "2026-12-31T03:15:00Z", // 08:45 IST
     "2026-12-31T10:30:00Z", // 16:00 IST
-    "2026-12-31T14:15:00Z", // 19:45 IST
+    "2026-12-31T13:15:00Z", // 18:45 IST
     "2026-12-31T14:45:00Z", // 20:15 IST
     "2026-12-31T00:30:00Z", // 06:00 IST
   ]) {
@@ -51,11 +66,11 @@ test("direct cron expressions also map (future-proofing three triggers)", () => 
   assert.equal(DIRECT_SCHEDULES["30 14 * * 1-5"], "final");
   assert.deepEqual(
     resolveScheduledDispatch("0 3 * * 1-5", Date.parse("2026-12-31T03:00:00Z")),
-    { reportType: "morning", reportDate: "2026-12-31" },
+    { kind: "report", reportType: "morning", reportDate: "2026-12-31" },
   );
   assert.deepEqual(
     resolveScheduledDispatch("30 14 * * 1-5", Date.parse("2026-12-31T14:30:00Z")),
-    { reportType: "final", reportDate: "2026-12-31" },
+    { kind: "report", reportType: "final", reportDate: "2026-12-31" },
   );
 });
 
@@ -63,7 +78,7 @@ test("uses the scheduled trigger time for the IST date across UTC midnight", () 
   // 20:30 UTC is already 02:00 IST the next day; the date must be the IST date.
   assert.deepEqual(
     resolveScheduledDispatch("30 14 * * 1-5", Date.parse("2026-12-31T20:30:00Z")),
-    { reportType: "final", reportDate: "2027-01-01" },
+    { kind: "report", reportType: "final", reportDate: "2027-01-01" },
   );
 });
 
@@ -142,7 +157,7 @@ test("does not retry authentication failures", async () => {
   assert.equal(calls, 1);
 });
 
-test("scheduled handler is a no-op outside the three report slots", async () => {
+test("scheduled handler is a no-op outside the scheduled slots", async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async () => {
@@ -197,7 +212,95 @@ test("scheduled handler dispatches the matching edition at a report slot", async
   }
 });
 
-test("requires a configured repository and GitHub token", async () => {
+test("scheduled handler triggers instabox ingestion at the ingestion slots", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ accepted: true, log: "/data/log" }), {
+      status: 202,
+    });
+  };
+  try {
+    const result = await worker.scheduled(
+      {
+        cron: POLLING_CRON,
+        scheduledTime: Date.parse("2026-12-31T14:15:00Z"), // 19:45 IST
+      },
+      ENV,
+      {},
+    );
+    assert.equal(result.triggered, true);
+    assert.equal(result.task, "flows");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://example.instabox.tech/run");
+    assert.equal(calls[0].init.headers.Authorization, "Bearer ingest-test-token");
+    assert.deepEqual(JSON.parse(calls[0].init.body), { task: "flows" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("triggerIngest posts the task and reads the accepted response", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ accepted: true, log: "/data/log" }), {
+      status: 202,
+    });
+  };
+  const result = await triggerIngest(
+    ENV,
+    { task: "daily", reportDate: "2026-12-31" },
+    { fetchImpl },
+  );
+  assert.equal(result.triggered, true);
+  assert.equal(result.status, 202);
+  assert.equal(result.task, "daily");
+  assert.equal(result.log, "/data/log");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://example.instabox.tech/run");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer ingest-test-token");
+  assert.deepEqual(JSON.parse(calls[0].init.body), { task: "daily" });
+});
+
+test("triggerIngest retries transient failures and does not retry 401", async () => {
+  let calls = 0;
+  const waits = [];
+  const retryFetch = async () => {
+    calls += 1;
+    if (calls < 3) return new Response("waking box", { status: 503 });
+    return new Response(JSON.stringify({ accepted: true }), { status: 202 });
+  };
+  const result = await triggerIngest(
+    ENV,
+    { task: "daily", reportDate: "2026-12-31" },
+    { fetchImpl: retryFetch, sleepImpl: async (ms) => waits.push(ms) },
+  );
+  assert.equal(result.triggered, true);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [500, 1000]);
+
+  let authCalls = 0;
+  await assert.rejects(
+    triggerIngest(
+      ENV,
+      { task: "flows", reportDate: "2026-12-31" },
+      {
+        fetchImpl: async () => {
+          authCalls += 1;
+          return new Response('{"error":"Unauthorized"}', { status: 401 });
+        },
+        sleepImpl: async () => {},
+      },
+    ),
+    /HTTP 401/,
+  );
+  assert.equal(authCalls, 1);
+});
+
+test("requires a configured repository, GitHub token, ingest URL and token", async () => {
   await assert.rejects(
     dispatchReport(
       { ...ENV, GITHUB_TOKEN: "" },
@@ -214,4 +317,34 @@ test("requires a configured repository and GitHub token", async () => {
     ),
     /GITHUB_REPO/,
   );
+  await assert.rejects(
+    triggerIngest(
+      { ...ENV, INGEST_URL: "" },
+      { task: "daily", reportDate: "2026-12-31" },
+      { fetchImpl: async () => new Response(null, { status: 202 }) },
+    ),
+    /INGEST_URL/,
+  );
+  await assert.rejects(
+    triggerIngest(
+      { ...ENV, INGEST_TOKEN: "" },
+      { task: "daily", reportDate: "2026-12-31" },
+      { fetchImpl: async () => new Response(null, { status: 202 }) },
+    ),
+    /INGEST_TOKEN/,
+  );
+});
+
+test("health endpoint reports ingest and report scheduler configuration", async () => {
+  const response = await worker.fetch(
+    new Request("https://worker.example/health"),
+    ENV,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.token_configured, true);
+  assert.deepEqual(body.ingest, { url_configured: true, token_configured: true });
+  assert.equal(body.schedules_ist.ingest_daily, "19:30 Mon-Fri");
+  assert.equal(body.schedules_ist.ingest_flows, "19:45 Mon-Fri");
 });

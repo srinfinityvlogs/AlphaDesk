@@ -1,11 +1,16 @@
 /**
- * Cloudflare Worker: AlphaDesk report scheduler.
+ * Cloudflare Worker: AlphaDesk scheduler.
  *
- * Fires on three weekday cron triggers (08:30 / 16:15 / 20:00 IST) and calls
- * GitHub's workflow_dispatch API for .github/workflows/reports.yml with an
- * explicit edition and IST report date. Report generation and Telegram push
- * stay in GitHub Actions; only the clock lives here, avoiding GitHub Actions
- * `schedule` delays (observed 6-10+ hours late in 2026).
+ * Fires on one weekday polling cron trigger and acts only at five IST slots:
+ *   08:30 / 16:15 / 20:00 IST — calls GitHub's workflow_dispatch API for
+ *     .github/workflows/reports.yml with an explicit edition and IST date.
+ *   19:30 / 19:45 IST — POSTs to the instabox ingest trigger so the box wakes
+ *     from idle auto-pause and runs NSE EOD ingestion (daily, then flows).
+ *
+ * Report generation and Telegram push stay in GitHub Actions; ingestion runs
+ * on the residential-network instabox box because NSE blocks cloud IPs. Only
+ * the clock lives here, avoiding GitHub Actions `schedule` delays (observed
+ * 6-10+ hours late in 2026) and the box's idle auto-pause.
  */
 
 import { resolveScheduledDispatch } from "./schedule.js";
@@ -19,7 +24,7 @@ const RETRY_BASE_MS = 500;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Validate Worker bindings and return the dispatch target.
+ * Validate Worker bindings and return the GitHub dispatch target.
  * @param {Record<string, string | undefined>} env
  */
 export function readConfig(env) {
@@ -38,6 +43,25 @@ export function readConfig(env) {
     throw new Error("GITHUB_TOKEN secret is not configured");
   }
   return { repo, token, ref, workflow };
+}
+
+/**
+ * Validate the instabox ingest trigger bindings.
+ * @param {Record<string, string | undefined>} env
+ */
+export function readIngestConfig(env) {
+  const url = (env.INGEST_URL || "").trim().replace(/\/+$/, "");
+  const token = (env.INGEST_TOKEN || "").trim();
+  if (!url) {
+    throw new Error("INGEST_URL is not configured");
+  }
+  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/.*)?$/.test(url)) {
+    throw new Error("INGEST_URL must be an HTTPS URL");
+  }
+  if (!token) {
+    throw new Error("INGEST_TOKEN secret is not configured");
+  }
+  return { url, token };
 }
 
 /**
@@ -121,6 +145,80 @@ export async function dispatchReport(env, payload, options = {}) {
   throw lastError;
 }
 
+/**
+ * Ask the instabox ingest trigger to run one ingestion task. The trigger
+ * returns 202 immediately and runs the engine in the background; retries
+ * transient failures only. The box script takes a flock, so a duplicate
+ * request cannot start a second overlapping run.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @param {{task: "daily" | "flows", reportDate: string}} payload
+ * @param {{fetchImpl?: typeof fetch, sleepImpl?: (ms: number) => Promise<void>}} [options]
+ */
+export async function triggerIngest(env, payload, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const sleepImpl = options.sleepImpl || sleep;
+  const { url, token } = readIngestConfig(env);
+  const { task, reportDate } = payload;
+  const body = JSON.stringify({ task });
+
+  let lastError;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetchImpl(`${url}/run`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "User-Agent": "alphadesk-report-scheduler",
+        },
+        body,
+      });
+
+      if (response.ok) {
+        let detail = null;
+        try {
+          detail = await response.json();
+        } catch {
+          detail = null;
+        }
+        const result = {
+          triggered: true,
+          status: response.status,
+          task,
+          reportDate,
+          log: detail && typeof detail.log === "string" ? detail.log : null,
+        };
+        console.log(JSON.stringify({ event: "ingest_trigger", ...result }));
+        return result;
+      }
+
+      let detail = "";
+      try {
+        detail = (await response.text()).slice(0, 500);
+      } catch {
+        detail = "";
+      }
+      lastError = new Error(
+        `Ingest trigger failed with HTTP ${response.status}` +
+          (detail ? `: ${detail}` : ""),
+      );
+      const retryable =
+        response.status === 408 || response.status === 429 || response.status >= 500;
+      if (!retryable) {
+        break;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+    if (attempt < MAX_ATTEMPTS) {
+      await sleepImpl(RETRY_BASE_MS * attempt);
+    }
+  }
+  throw lastError;
+}
+
 /** Health/page endpoint — confirms configuration without exposing secrets. */
 function healthResponse(env) {
   return new Response(
@@ -131,10 +229,16 @@ function healthResponse(env) {
       ref: env.GITHUB_REF || DEFAULT_REF,
       workflow: env.WORKFLOW_FILE || DEFAULT_WORKFLOW_FILE,
       token_configured: Boolean((env.GITHUB_TOKEN || "").trim()),
+      ingest: {
+        url_configured: Boolean((env.INGEST_URL || "").trim()),
+        token_configured: Boolean((env.INGEST_TOKEN || "").trim()),
+      },
       schedules_ist: {
         morning: "08:30 Mon-Fri",
         prelim: "16:15 Mon-Fri",
         final: "20:00 Mon-Fri",
+        ingest_daily: "19:30 Mon-Fri",
+        ingest_flows: "19:45 Mon-Fri",
       },
     }),
     {
@@ -152,7 +256,7 @@ export default {
     } catch (error) {
       console.error(
         JSON.stringify({
-          event: "report_dispatch_error",
+          event: "scheduler_error",
           stage: "resolve",
           cron: event.cron,
           scheduledTime: event.scheduledTime,
@@ -162,17 +266,19 @@ export default {
       throw error;
     }
     if (payload === null) {
-      // Polling trigger outside the three report slots — expected no-op.
+      // Polling trigger outside the scheduled slots — expected no-op.
       return undefined;
     }
     try {
-      const result = await dispatchReport(env, payload);
-      return result;
+      if (payload.kind === "ingest") {
+        return await triggerIngest(env, payload);
+      }
+      return await dispatchReport(env, payload);
     } catch (error) {
       console.error(
         JSON.stringify({
-          event: "report_dispatch_error",
-          stage: "dispatch",
+          event: "scheduler_error",
+          stage: payload.kind === "ingest" ? "ingest" : "dispatch",
           cron: event.cron,
           scheduledTime: event.scheduledTime,
           ...payload,

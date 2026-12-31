@@ -1,0 +1,17 @@
+[Unit]
+Description=AlphaDesk ingest trigger (instabox)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=travelandfood
+WorkingDirectory=/data/home/alphadesk
+EnvironmentFile=/data/home/alphadesk/ingest-trigger.env
+ExecStart=/usr/bin/python3 /data/home/alphadesk/trigger_server.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

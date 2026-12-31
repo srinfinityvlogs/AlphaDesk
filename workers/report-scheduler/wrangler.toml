@@ -5,13 +5,17 @@ workers_dev = true
 
 # Cloudflare Workers Free allows 5 cron triggers per account and other Workers
 # already use 4, so this Worker registers ONE trigger: every 15 minutes UTC on
-# weekdays. Its scheduled handler is a no-op except at the three intended IST
+# weekdays. Its scheduled handler is a no-op except at the five intended IST
 # slots (IST = UTC+5:30, all quarter-hour aligned):
-#   03:00 UTC = 08:30 IST -> morning
-#   10:45 UTC = 16:15 IST -> prelim
-#   14:30 UTC = 20:00 IST -> final
-# The Worker calls the GitHub Actions workflow named in WORKFLOW_FILE via
+#   03:00 UTC = 08:30 IST -> morning report (GitHub workflow_dispatch)
+#   10:45 UTC = 16:15 IST -> prelim report  (GitHub workflow_dispatch)
+#   14:00 UTC = 19:30 IST -> instabox ingest daily (NSE EOD)
+#   14:15 UTC = 19:45 IST -> instabox ingest flows (FII/DII + Upstox + alert-health)
+#   14:30 UTC = 20:00 IST -> final report   (GitHub workflow_dispatch)
+# Reports call the GitHub Actions workflow named in WORKFLOW_FILE via
 # workflow_dispatch, passing the explicit edition and IST report date.
+# Ingestion wakes the instabox box via its authenticated port trigger
+# (INGEST_URL var; INGEST_TOKEN is a Worker secret).
 [triggers]
 crons = ["*/15 * * * 1-5"]
 
@@ -19,3 +23,4 @@ crons = ["*/15 * * * 1-5"]
 GITHUB_REPO = "srinfinityvlogs/AlphaDesk"
 GITHUB_REF = "main"
 WORKFLOW_FILE = "reports.yml"
+INGEST_URL = "https://8791-agq6lz22mhvmamgd4tfvtvmoce.instabox.tech"
