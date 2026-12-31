@@ -40,7 +40,7 @@ Alpha Project/
 └── CHANGELOG.md                 dated change history
 ```
 
-## Live pages (Phases 1–9; Phase 9 uncommitted)
+## Live pages (Phases 1–9 + feature waves)
 
 | Route | What it is |
 |---|---|

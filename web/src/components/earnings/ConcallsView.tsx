@@ -31,25 +31,27 @@ function DocLinks({ row }: { row: ConcallRow }) {
   );
 }
 
+type ConcallsTab = "upcoming" | "past" | "summary";
+
 export function ConcallsView({
   upcoming,
   past,
+  withSummary,
 }: {
   upcoming: ConcallRow[];
   past: ConcallRow[];
+  withSummary: ConcallRow[];
 }) {
-  const [tab, setTab] = useState<"upcoming" | "past">(
-    upcoming.length ? "upcoming" : "past",
+  const [tab, setTab] = useState<ConcallsTab>(
+    upcoming.length ? "upcoming" : past.length ? "past" : "summary",
   );
   const [q, setQ] = useState("");
-  const [onlySummary, setOnlySummary] = useState(false);
   const [shown, setShown] = useState(PAGE);
 
-  const rows = tab === "upcoming" ? upcoming : past;
+  const rows = tab === "upcoming" ? upcoming : tab === "past" ? past : withSummary;
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return rows.filter((r) => {
-      if (onlySummary && !r.has_summary) return false;
       if (!needle) return true;
       return (
         r.symbol.toLowerCase().includes(needle) ||
@@ -57,7 +59,7 @@ export function ConcallsView({
         (r.sector_name ?? "").toLowerCase().includes(needle)
       );
     });
-  }, [rows, q, onlySummary]);
+  }, [rows, q]);
 
   const visible = filtered.slice(0, shown);
 
@@ -69,6 +71,7 @@ export function ConcallsView({
             [
               ["upcoming", `Upcoming (${upcoming.length})`],
               ["past", `Past (${past.length})`],
+              ["summary", `With summary (${withSummary.length})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -98,17 +101,6 @@ export function ConcallsView({
           placeholder="Search symbol, company or sector…"
           className="min-w-52 flex-1 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm text-ink outline-none focus:border-brand"
         />
-        <label className="flex items-center gap-2 text-xs text-muted">
-          <input
-            type="checkbox"
-            checked={onlySummary}
-            onChange={(e) => {
-              setOnlySummary(e.target.checked);
-              setShown(PAGE);
-            }}
-          />
-          With summary
-        </label>
       </div>
 
       <div className="card overflow-x-auto">
@@ -163,7 +155,7 @@ export function ConcallsView({
             {!visible.length && (
               <tr>
                 <td colSpan={6} className="px-4 py-10 text-center text-sm text-muted">
-                  No {tab} con-calls match. Run{" "}
+                  No {tab === "summary" ? "summarized" : tab} con-calls match. Run{" "}
                   <code className="rounded bg-surface-muted px-1">alphadesk sync-concalls</code>{" "}
                   on the engine to refresh from NSE announcements.
                 </td>

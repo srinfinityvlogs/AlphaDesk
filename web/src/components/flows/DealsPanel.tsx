@@ -95,6 +95,9 @@ export function DealsPanel({ deals }: { deals: DealsPayload }) {
         ))}
         <span className="ml-auto text-[11px] text-subtle">
           Showing {Math.min(shown, filtered.length)} of {fmtInt(filtered.length)} matching
+          {deals.rows.length < deals.total
+            ? ` · latest ${fmtInt(deals.rows.length)} of ${fmtInt(deals.total)} stored loaded`
+            : ""}
         </span>
       </div>
       <div className="overflow-x-auto">

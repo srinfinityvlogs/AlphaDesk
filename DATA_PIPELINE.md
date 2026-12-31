@@ -138,7 +138,7 @@ ops_health freshness row (status Current / Delayed / Update Failed from severity
 - **Backup (`backup_database`):** streams every `public` table in FK-safe order as gzip JSON Lines (`_header` with table/column order, `{"t": table, "r": [...]}` lines, `_footer` with row counts, total rows, SHA-256, bytes). Prunes to the last `backup_keep` 7 archives in the output directory, logs a `backup` run and upserts `ops_backups` (`Current` on success, `Update Failed` on exception with the previous good archive metadata preserved). Local-only, unencrypted, no remote sync.
 - **Restore (`restore_backup`):** validates header, streams into one transaction, `ON CONFLICT DO NOTHING` additive by default or deletes archive tables child-first with `--replace`, then resets Postgres serial sequences. Tested on SQLite in `tests/test_phase7_ops.py`; **never run against live Neon**.
 - **Phase 8 additions (built):** optional **intraday breadth** (`intraday_v1.0`, `alphadesk intraday-breadth`) and saved custom-screener presets (`screener_presets`; see `## 5C`).
-- **Phase 9 additions (built, uncommitted):** **index valuation archive** (`index_val_v1.0`, `alphadesk backfill-index-valuations` → `index_valuation_history`, freshness `index_valuations`; see `## 5D`) and expanded Yahoo quarterly results (`import-results-yahoo --min-at20 1 --limit 3000 --skip-existing` + `recompute-fundamentals`).
+- **Phase 9 additions (built, merged 2026-12-30 & live):** **index valuation archive** (`index_val_v1.0`, `alphadesk backfill-index-valuations` → `index_valuation_history`, freshness `index_valuations`; see `## 5D`) and expanded Yahoo quarterly results (`import-results-yahoo --min-at20 1 --limit 3000 --skip-existing` + `recompute-fundamentals`).
 
 ---
 

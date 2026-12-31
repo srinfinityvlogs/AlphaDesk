@@ -39,33 +39,44 @@ function mapRow(r: Record<string, unknown>): ConcallRow {
   };
 }
 
-const ROW_SELECT = `
-  SELECT s.symbol, s.company_name, sec.name AS sector_name,
-         c.call_date, c.call_time, c.quarter, c.title,
-         c.transcript_url, c.presentation_url, c.recording_url,
-         (c.summary_json IS NOT NULL) AS has_summary
+const ROW_COLS = `
+  s.symbol, s.company_name, sec.name AS sector_name,
+  c.call_date::text AS call_date, c.call_time, c.quarter, c.title,
+  c.transcript_url, c.presentation_url, c.recording_url,
+  (c.summary_json IS NOT NULL AND json_typeof(c.summary_json) = 'object') AS has_summary
+`;
+
+const ROW_FROM = `
   FROM concalls c
   JOIN stocks s ON s.stock_id = c.stock_id
   LEFT JOIN sectors sec ON sec.sector_id = s.sector_id
 `;
 
+const ROW_SELECT = `SELECT ${ROW_COLS} ${ROW_FROM}`;
+
 async function getConcallsImpl(): Promise<ConcallsPayload> {
   const computedAt = new Date().toISOString();
   if (!(await tableReady())) {
-    return { tableReady: false, upcoming: [], past: [], computedAt };
+    return { tableReady: false, upcoming: [], past: [], withSummary: [], computedAt };
   }
-  const [upcoming, past] = await Promise.all([
+  const summaryWhere =
+    "WHERE c.summary_json IS NOT NULL AND json_typeof(c.summary_json) = 'object'";
+  const [upcoming, past, withSummary] = await Promise.all([
     query<Record<string, unknown>>(
       `${ROW_SELECT} WHERE c.call_date >= CURRENT_DATE ORDER BY c.call_date, s.symbol LIMIT 300`,
     ),
     query<Record<string, unknown>>(
       `${ROW_SELECT} WHERE c.call_date < CURRENT_DATE ORDER BY c.call_date DESC, s.symbol LIMIT 300`,
     ),
+    query<Record<string, unknown>>(
+      `${ROW_SELECT} ${summaryWhere} ORDER BY c.call_date DESC, s.symbol LIMIT 300`,
+    ),
   ]);
   return {
     tableReady: true,
     upcoming: upcoming.map(mapRow),
     past: past.map(mapRow),
+    withSummary: withSummary.map(mapRow),
     computedAt,
   };
 }
@@ -78,7 +89,7 @@ async function getConcallDetailImpl(
 ): Promise<ConcallDetail | null> {
   if (!(await tableReady())) return null;
   const rows = await query<Record<string, unknown>>(
-    `${ROW_SELECT}, c.summary_json, c.stock_id
+    `SELECT ${ROW_COLS}, c.summary_json, c.stock_id ${ROW_FROM}
      WHERE s.symbol = $1 AND ($2::date IS NULL OR c.call_date = $2::date)
      ORDER BY c.call_date DESC LIMIT 1`,
     [symbol.toUpperCase(), date],
@@ -88,7 +99,7 @@ async function getConcallDetailImpl(
   const stockId = Number(r.stock_id);
   const [results, others] = await Promise.all([
     query<Record<string, unknown>>(
-      `SELECT period_end, fy_label, revenue_cr::float8 AS revenue_cr,
+      `SELECT period_end::text AS period_end, fy_label, revenue_cr::float8 AS revenue_cr,
               net_profit_cr::float8 AS net_profit_cr, opm_pct::float8 AS opm_pct,
               eps::float8 AS eps, sales_yoy_pct::float8 AS sales_yoy_pct,
               profit_yoy_pct::float8 AS profit_yoy_pct

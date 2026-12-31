@@ -25,6 +25,8 @@ export interface ConcallsPayload {
   tableReady: boolean;
   upcoming: ConcallRow[];
   past: ConcallRow[];
+  /** Calls that have an extractive summary, regardless of how old (latest 300). */
+  withSummary: ConcallRow[];
   computedAt: string;
 }
 

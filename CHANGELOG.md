@@ -2,11 +2,48 @@
 
 All notable changes to the Personal Indian Equity Market Intelligence Platform are recorded here.
 
-## [Unreleased] — Wave B1: Bulk/Block Deals + Shareholding Patterns
+## [Unreleased] — the8amreport.in Feature Waves (B1–C), Storage Ops & Production Verification
 
+### Wave B1 — Bulk/Block Deals + Shareholding Patterns
 - Engine: new tables `bulk_block_deals` and `shareholding_quarterly` (additive via `init_schema`), sources `NSE_BULK_BLOCK_DEALS` + `SCREENER_SHAREHOLDING` (registry 27), freshness keys `bulk_block_deals` + `shareholding`.
 - CLI: `alphadesk sync-deals [--days N | --from --to]` (NSE historical CSV range download, latest-day archive fallback; % of equity not published, stored NULL) and `alphadesk sync-shareholding [--limit N | --symbols …]` (Screener quarterly promoter/FII/DII/government/public %, resumable, 1s spacing; MF split and pledge not published by source, stored NULL). Both revalidate the web cache.
 - Web: `/flows?view=deals` (search/side/type filters, 50-row initial render + show-more) and `/flows?view=stocks` (FII buying/selling, DII buying, promoter buying QoQ screens); stock detail gains a shareholding panel (latest + QoQ pp change + 12-quarter table).
+- Live data (2026-12-31): `bulk_block_deals` **3,721 rows** (3,455 bulk + 266 block, latest 29/12/2026), `shareholding_quarterly` **7,841 rows** across **750 symbols** (latest quarter 31/12/2026).
+
+### Wave B2 — Earnings Con-Calls
+- Engine: `concalls` table (one merged row per NSE call intimation/transcript/presentation/recording), `alphadesk sync-concalls [--days 45] [--end YYYY-MM-DD] [--no-summaries]` — merges NSE announcements into calls, downloads transcript PDFs and builds **extractive** keyword summaries (`extractive_v1`, verbatim quotes only, never AI-generated), batches summary generation (up to 40 per run; repeat runs backfill older calls), revalidates the web cache. Live: **1,860 calls** (15 upcoming), **80 extractive summaries** (10–18 Nov 2026 calls).
+- Web: `/earnings/con-calls` list with **Upcoming / Past / With summary** tabs (each 300-row window, summaries tab 80), search, document links (transcript/presentation/recording), 60-row render + Show more/Show all; `/earnings/con-calls/[symbol]?date=` detail with summary sections + key quotes, stored quarterly results, other calls for the symbol, and honest not-found/setup states.
+
+### Wave B2 — F&O Live Map + Chart Portal
+- `/live-map`: every F&O stock as a treemap tile grouped by sector (tile area = 20-day average traded value, colour = return), **1D / 1W / 1M** toggle, **Heatmap / Table** toggle, advance/decline summary; EOD data (215 F&O stocks, session 29/12/2026).
+- `/portal`: flip workspace — universe picker (indices, sectors, screener presets, watchlist, RS leaders / uptrend / breakout / setups), **3M / 6M / 1Y / All** ranges, price + 20/50/200 DMA + volume + RS-rank chart, ←/→ or j/k flip, add-to-watchlist star, full stock link.
+
+### Wave B3 — Journal Analytics, Studies, Stock Peers
+- `/journal`: analytics tiles from the user's own entries (win rate, R-multiple, P&L, open exposure).
+- Studies pages `/studies`, `/studies/comebacks`, `/studies/growth-leaders`, `/studies/multibaggers` (reader pages over stored `research_studies`).
+- Stock detail gains a **Peers** panel (sector peers with key metrics).
+
+### Wave C — IPO Tracker + News, Alerts + Phone Bar, Reports Delivery
+- `/ipos`: live/upcoming issues with **grey-market premium, estimated listing price and QIB/NII/Retail subscription** (refreshes on open, 10-minute cadence); standalone IPO GMP tracker app with Desktop shortcut (outside the web app).
+- `/news`: headlines feed (official releases + market wires) tagged with mentioned stocks; links out to sources, nothing republished.
+- `/alerts`: personal price alerts evaluated by `alphadesk check-alerts` against the latest stored EOD data (with cooldown, Telegram delivery); `/api/alerts` CRUD.
+- **Phone bar:** mobile bottom bar (`< md`) with 4 user-chosen shortcuts + More sheet; customise (choose 4, reorder) persisted in `localStorage`. Desktop unchanged.
+- **Reports:** new report editions (live `reports` = 18 rows / 12 latest: 4 MORNING, 3 PRELIM, 4 FINAL, 1 WEEKLY on 2026-12-31); on-demand **PDF download** `/api/reports/[id]/pdf` (valid 7-page PDF for report 17, 38.9 kB); `report_deliveries` table + Telegram/email delivery (Telegram live; SMTP email pending env vars).
+
+### Performance & Storage Ops
+- Web: EOD caching + instant revalidation webhook after ingest, lazy tab payloads (Data Health 531 → 212 kB, Sectors indices 620 → 295 kB), Recharts split, sin1 region + pooled Neon.
+- Engine: incremental recompute (7m03s → 46s), COPY upserts, indicator/sector rewrites, DNS retry + resolver fix.
+- Storage: `alphadesk db-sizes` (tables/indexes/dead tuples) and `alphadesk prune-db [--vacuum] [--real-floats] [--dry-run]` (retention wins + VACUUM + 4-byte real floats); Neon down to **272.8 MB (26.6% of 1 GB)** on a single production branch.
+
+### Verified live & fixed — 2026-12-31 production click-through
+- Verified on `https://alpha-desk-sigma.vercel.app`: `/live-map` (215 F&O stocks, 1D/1W/1M, Heatmap/Table), `/portal` (universe picker, chart, next/prev flip), `/flows?view=deals` (filters + 3,721 stored), `/flows?view=stocks` (750 covered stocks), report detail + PDF download (HTTP 200, `application/pdf`, 7 pages), phone bar at 390 px (4 shortcuts + More sheet + Customise, no horizontal overflow).
+- **Fixed — con-call detail SQL:** `getConcallDetailImpl` appended extra columns after `FROM` (malformed `ROW_SELECT` concat) → every `/earnings/con-calls/<symbol>` page showed “The query failed (relation \"c.summary_json\" does not exist)”. Split `ROW_COLS` / `ROW_FROM`.
+- **Fixed — con-calls summary detection:** `summary_json` is JSON `null` (not SQL NULL) for 1,780 calls, so `IS NOT NULL` marked every call (including upcoming ones) as `has_summary`; now `json_typeof(summary_json) = 'object'` (80 true).
+- **Fixed — summaries were unreachable from the list:** all 80 summaries are older than the latest 300 past calls, so the client-side “With summary” checkbox could never match. Added a **With summary (80)** tab backed by its own query (`ConcallsPayload.withSummary`), replacing the checkbox.
+- **Fixed — IST date shift:** `call_date` / `period_end` now cast `::text` in con-call queries (pg DATE → local-midnight Date → `toISOString()` shifted a day in IST local dev).
+- **Fixed — deals cap disclosed:** deals panel now shows “latest 2,000 of 3,721 stored loaded” when the query cap applies.
+- **Fixed — con-call detail title:** added `generateMetadata` → “<SYMBOL> Con-Call · Earnings · AlphaDesk”.
+- DB snapshot (Neon, 2026-12-31): **34 tables, 27 sources, 21 freshness keys, 494 runs, 272.8 MB (26.6% of 1 GB)**; 238 engine tests passing; web tsc + lint + build clean.
 
 ## [0.10.0] — 2026-12-29 (Phase 9: Sector & Index Depth — 7/15/30-Session Rotation, 7-Year P/E Bands, Detail Pages, Three-Session Shift & Expanded Fundamentals)
 

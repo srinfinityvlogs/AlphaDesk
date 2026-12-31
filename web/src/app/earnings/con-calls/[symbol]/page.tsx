@@ -9,6 +9,16 @@ import { Panel, PanelHeader } from "@/components/ui/Panel";
 
 export const dynamic = "force-dynamic";
 
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ symbol: string }>;
+}) {
+  const { symbol } = await params;
+  const sym = decodeURIComponent(symbol).toUpperCase();
+  return { title: `${sym} Con-Call · Earnings` };
+}
+
 type SP = Record<string, string | string[] | undefined>;
 
 export default async function ConcallDetailPage({

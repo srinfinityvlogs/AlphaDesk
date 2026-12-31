@@ -72,7 +72,11 @@ export default async function ConcallsPage() {
   return (
     <>
       {header}
-      <ConcallsView upcoming={payload.upcoming} past={payload.past} />
+      <ConcallsView
+        upcoming={payload.upcoming}
+        past={payload.past}
+        withSummary={payload.withSummary}
+      />
       <p className="mt-4 text-[11px] leading-relaxed text-subtle">
         Source: NSE corporate announcements (personal research use). Call dates and quarters
         are parsed from filing text and can occasionally be off — the linked filing is the

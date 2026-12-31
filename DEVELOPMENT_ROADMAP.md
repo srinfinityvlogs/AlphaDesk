@@ -24,7 +24,7 @@
 | **P6** | **Market Data Intelligence (20Y Studies)** | One-time 20Y ZSTD Parquet backfill + DuckDB study runner, **Daily Data Points** (rule-generated SVG chart cards), **Multibaggers Study**, **Comebacks Study**, **Thematic Growth Baskets**, survivorship bias disclosures | P1 + Parquet archive | **Done** (2026-12-27) |
 | **P7** | **Integration, Advanced & Polish** | Cross-module links, Watchlist, optional Trading Journal, full **Data Health** + anomaly alerts, optional Vercel Hobby cloud deploy + passcode auth, optional broker-API **Intraday Breadth**, backups, perf/security audit, full QA | P1–P6 | **Done** (2026-12-28; `ops_v1.0`, `/watchlist`, `/journal`, `/data-health` Operations panel, `APP_ACCESS_PIN` gate, security headers; two optional items deferred to Phase 8) |
 | **P8** | **Optional Items (Deferred from P7)** | Saved custom-screener presets (`screener_presets`, CRUD APIs, UI) and optional broker-API Intraday Breadth (`intraday_v1.0`: Upstox Market Quote v3 collector, `alphadesk intraday-breadth`, aggregate snapshots, `/breadth` chart, `/api/breadth` intraday payload, data-health tiles) | P7 | **Done** (2026-12-29; 28 tables, 25 sources, suite 122 tests; intraday job optional and not scheduled by default) |
-| **P9** | **Sector & Index Depth** | 7/15/30-session rank rotation + Strong themes + My view (`/api/sectors/shift`), 7-year P/E bands (`index_val_v1.0`: `index_valuation_history` weekly archive, `alphadesk backfill-index-valuations`, freshness `index_valuations`), `/sectors?name=…` detail, `/indices/<slug>` detail + `IndexPeChart`, expanded Yahoo quarterly results | P2/P3 | **Done — verified (uncommitted)** (2026-12-29; 29 tables, 25 sources, 18 freshness keys, suite 125 tests; 69 industry groups / big deals / news / concalls / IPOs / portal not built) |
+| **P9** | **Sector & Index Depth** | 7/15/30-session rank rotation + Strong themes + My view (`/api/sectors/shift`), 7-year P/E bands (`index_val_v1.0`: `index_valuation_history` weekly archive, `alphadesk backfill-index-valuations`, freshness `index_valuations`), `/sectors?name=…` detail, `/indices/<slug>` detail + `IndexPeChart`, expanded Yahoo quarterly results | P2/P3 | **Done — verified, merged 2026-12-30 & live** (2026-12-29; 29 tables, 25 sources, 18 freshness keys, suite 125 tests; 69 industry groups / big deals / news / concalls / IPOs / portal not built) |
 
 ---
 
@@ -158,7 +158,7 @@
 
 ---
 
-## 2H. Phase 9 — Sector & Index Depth (Done 2026-12-29, uncommitted)
+## 2H. Phase 9 — Sector & Index Depth (Done 2026-12-29, merged 2026-12-30 & live)
 
 | Item | As built | Note |
 |---|---|---|
@@ -167,7 +167,7 @@
 | Sectoral Shift depth | 7/15/30-session ranks/changes from last 85 days of `sector_metrics_daily` (date-accurate lookup, warm-up blank), horizon toggle, tiles, full table, **Strong themes upcoming** (outside top 5, 30-session gain ≥2), **My view** (`GET /api/sectors/shift?benchmark&since`) | **69 industry groups not built** (only 22 NSE industry sectors stored; no sub-industry taxonomy); My view range = first stored session (2025-06-23) → snapshot |
 | Sector detail | `/sectors?name=…` (`SectorDetail` server component): 6 stat tiles, 7/15/30 rank trail, linked Nifty sectoral index (11/22 sectors) with valuation band, last 4 quarters `sector_fundamentals_quarterly`, top 8 results, top 60 members by 20D turnover, upcoming events; honest “Sector not found” | Partial fundamentals coverage disclosed; equal-weight composite ≠ official index |
 | Expanded quarterly results | `alphadesk import-results-yahoo --min-at20 1 --limit 3000 --skip-existing` (883 requested, 876 with quarters, 4,527 rows, 43 events) + `recompute-fundamentals` (Yahoo Finance fallback, source 57) | Live `financial_results` 7,714 rows / 1,473 stocks / 7 quarters; Q2 FY27 1,443 = 54.3% of mainboard (was 22.04%); 20 of 22 sectors ranked Q2 & Q1 FY27; Yahoo third-party partial Latest Available, `filed_at` NULL |
-| QA / docs | Engine **125 passed**; web lint + build clean; local prod server browser QA of `/sectors`, Sectoral Shift, Indices tab, `/sectors?name=…` (Information Technology, Capital Goods), `/indices/nifty-50`, `/indices/nifty-it`, unknown slug, `/api/sectors/shift` 200/400 — 0 console errors, no overflow; docs + methodology updated | Phase 9 edits **uncommitted** — user runs commit/push; Vercel auto-deploys `main`; additive migration already applied to Neon |
+| QA / docs | Engine **125 passed**; web lint + build clean; local prod server browser QA of `/sectors`, Sectoral Shift, Indices tab, `/sectors?name=…` (Information Technology, Capital Goods), `/indices/nifty-50`, `/indices/nifty-it`, unknown slug, `/api/sectors/shift` 200/400 — 0 console errors, no overflow; docs + methodology updated | Phase 9 merged 2026-12-30 — Vercel auto-deploys `main`; additive migration already applied to Neon |
 
 ---
 
