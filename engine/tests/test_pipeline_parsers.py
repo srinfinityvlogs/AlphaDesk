@@ -74,3 +74,30 @@ def test_nse_one_off_2026_sessions() -> None:
     assert date(2026, 2, 1) in trading_days_between(date(2026, 1, 30), date(2026, 2, 2))
     # Ordinary Sunday stays closed
     assert is_nse_holiday_or_weekend(date(2026, 2, 8))[0] is True
+
+
+def test_nse_holidays_2027() -> None:
+    # NSE/CMTR/78111 (Circular 173/2026): 1 Jan 2027 is a normal trading day (not a holiday)
+    closed_new_year, _ = is_nse_holiday_or_weekend(date(2027, 1, 1))
+    assert closed_new_year is False
+    assert date(2027, 1, 1) in trading_days_between(date(2027, 1, 1), date(2027, 1, 4))
+    assert date(2027, 1, 2) not in trading_days_between(date(2027, 1, 1), date(2027, 1, 4))
+    # 9 full weekday trading holidays in 2027
+    for holiday, label in (
+        (date(2027, 1, 26), "Republic Day"),
+        (date(2027, 3, 10), "Ramzan Id"),
+        (date(2027, 3, 22), "Holi"),
+        (date(2027, 3, 26), "Good Friday"),
+        (date(2027, 4, 14), "Ambedkar Jayanti"),
+        (date(2027, 4, 15), "Ram Navami"),
+        (date(2027, 4, 19), "Mahavir Jayanti"),
+        (date(2027, 5, 17), "Bakri Id"),
+        (date(2027, 6, 16), "Muharram"),
+    ):
+        is_closed, desc = is_nse_holiday_or_weekend(holiday)
+        assert is_closed and label in (desc or ""), holiday
+        assert holiday not in trading_days_between(holiday, holiday)
+    # Diwali Laxmi Pujan is a Muhurat trading day (special session), not a normal holiday
+    closed_diwali, desc_diwali = is_nse_holiday_or_weekend(date(2027, 10, 29))
+    assert closed_diwali is False and "Muhurat" in (desc_diwali or "")
+    assert date(2027, 10, 29) in trading_days_between(date(2027, 10, 29), date(2027, 10, 29))

@@ -4,6 +4,13 @@ All notable changes to the Personal Indian Equity Market Intelligence Platform a
 
 ## [Unreleased] — the8amreport.in Feature Waves (B1–C), Storage Ops & Production Verification
 
+### NSE 2027 Trading Calendar Seeded — 1 Jan 2027 Is a Normal Trading Day (2026-12-31)
+
+- **Correction:** **Friday 1 January 2027 is NOT an NSE/BSE trading holiday** — both exchanges published their 2027 holiday circulars on 22 Dec 2026 and New Year's Day is not on the list; the first 2027 holiday is Republic Day, Tuesday 26 Jan 2027. The `market_calendar` row was already `NORMAL` / `is_trading_day = true` (the seeded calendar had no 2027 holidays), so the Worker's Fri 1 Jan 19:30 / 19:45 IST instabox trigger and 08:30 / 16:15 / 20:00 IST report dispatches will run normally.
+- **2027 holidays added:** `engine/alphadesk/calendar_seed.py` now includes the official NSE 2027 weekday calendar from **NSE/CMTR/78111 (Circular Ref. No. 173/2026, 22 Dec 2026)**: full holidays on 26 Jan (Republic Day), 10 Mar (Ramzan Id / Id-Ul-Fitr), 22 Mar (Holi), 26 Mar (Good Friday), 14 Apr (Dr. Babasaheb Ambedkar Jayanti), 15 Apr (Shri Ram Navami), 19 Apr (Shri Mahavir Jayanti), 17 May (Bakri Id), 16 Jun (Muharram); **29 Oct (Diwali Laxmi Pujan) is a `MUHURAT` session** (Muhurat Trading, not a full holiday). The 9 other 2027 holidays fall on weekends. Previously 2027 weekdays were all `NORMAL`, which would have attempted ingestion/reports on the 9 holidays and flagged false `eod_missing` health alerts.
+- **Applied:** re-ran `alphadesk init-db` (`calendar_days: 1095`, 2025–2027 upserted; 2027-01-01 `NORMAL`, 2027-01-26 `HOLIDAY`, 2027-10-29 `MUHURAT`) and pushed `calendar_seed.py` to instabox `box-6bb17e` (verified inside the box: `2027-01-01 -> (False, None)`, `2027-01-26 -> (True, 'Republic Day')`, `2027-10-29 -> (False, 'Diwali Laxmi Pujan (Muhurat Trading)')`, trading days 1–4 Jan = `[1 Jan, 4 Jan]`).
+- **Tests:** new `test_nse_holidays_2027` in `engine/tests/test_pipeline_parsers.py`; engine suite **253 passed**.
+
 ### NSE Ingestion Moved to instabox, Woken by the Cloudflare Worker (2026-12-31)
 
 - **Why:** local Mac cron failed with `/bin/sh: .venv/bin/alphadesk: Operation not permitted` (macOS privacy protection under `Desktop`), and GitHub Actions IPs are blocked by NSE Akamai. A free **instabox** Linux VM `box-6bb17e` (Frankfurt, 4 vCPU / 8 GiB, 20 GB persistent `/data`, egress `146.0.234.122`) reaches `www.nseindia.com/api`, `nsearchives.nseindia.com`, NSDL and Upstox. Verified NSE fetches from the box (bhavcopy 2,660 rows, delivery 3,596, indices 146, corporate actions 9) and `sync-flows --refresh-nse` success.

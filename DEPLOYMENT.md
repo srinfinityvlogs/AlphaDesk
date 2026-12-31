@@ -120,7 +120,7 @@ Schedule (all weekdays, IST = UTC+5:30) is driven by the **Cloudflare Worker** `
 
 - Reports: the IST date is computed from `event.scheduledTime`, so even a late invocation cannot roll the report onto the next day; GitHub starts the run within about a minute. The workflow validates `report_date` (real calendar date) and always calls `generate-report --type … --date …`. By default every new revision with `send_telegram` enabled sends a Telegram summary only if both Telegram secrets are configured.
 - Ingestion: the Worker's POST wakes the idle-paused instabox box through its public port (instabox holds the request until the box resumes, typically ~1 s; if resume is still running it returns 503 and the Worker retries up to 3 times). The trigger returns 202 immediately and the engine runs in the background (see §3). If the box is manually paused/stopped or a wake cooldown is active, the Worker logs an error in its cron invocation; the next day's tick tries again.
-- The engine checks `market_calendar`; weekends and NSE holidays are skipped cleanly (no empty rows). Weekly wrap remains a manual local command (`alphadesk generate-report --type weekly`; `workflow_dispatch` offers `auto`/`morning`/`prelim`/`final`).
+- The engine checks `market_calendar` (seeded 2025–2027 from official NSE circulars; 2027 per NSE/CMTR/78111 — 1 Jan 2027 is a normal trading day, 9 weekday holidays + 29 Oct Muhurat); weekends and NSE holidays are skipped cleanly (no empty rows), including the instabox `daily` trigger via `is_nse_holiday_or_weekend`. Weekly wrap remains a manual local command (`alphadesk generate-report --type weekly`; `workflow_dispatch` offers `auto`/`morning`/`prelim`/`final`).
 
 Worker operations (from `workers/report-scheduler/`):
 

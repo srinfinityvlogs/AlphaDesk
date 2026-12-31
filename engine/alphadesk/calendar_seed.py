@@ -1,4 +1,4 @@
-"""Official NSE Equity trading holiday calendar (2025 H2 & 2026) + IST helpers."""
+"""Official NSE Equity trading holiday calendar (2025 H2 – 2027) + IST helpers."""
 
 from __future__ import annotations
 
@@ -10,10 +10,15 @@ from alphadesk.config import IST
 from alphadesk.db import upsert_rows
 from alphadesk.models import MarketCalendar
 
-# Source: Official NSE circulars (2025 & NSE/CMTR/71775 for 2026)
+# Source: Official NSE circulars (2025 & NSE/CMTR/71775 for 2026;
+# NSE/CMTR/78111, Circular Ref. No. 173/2026, dated 2026-12-22 for 2027)
 # One-off changes verified against NSE circulars:
 #   - 2026-01-15 trading holiday: NSE/CMTR/72260 (Municipal Corporation Election, Maharashtra)
 #   - 2026-02-01 Sunday live session: NSE/CMTR/72349 (Presentation of Union Budget)
+# Note: 2027-01-01 (Friday, New Year's Day) is NOT an NSE/BSE trading holiday — normal session.
+# The 2027 calendar observes 10 weekday holidays (9 full holidays + Diwali Laxmi Pujan Muhurat day);
+# the other 9 listed holidays (Mahashivratri, Maharashtra Day, Independence Day, Ganesh Chaturthi,
+# Mahatma Gandhi Jayanti, Dussehra, Diwali-Balipratipada, Guru Nanak Dev, Christmas) fall on weekends.
 NSE_HOLIDAYS: dict[date, tuple[str, str]] = {
     # 2025 H2
     date(2025, 8, 15): ("HOLIDAY", "Independence Day"),
@@ -42,6 +47,17 @@ NSE_HOLIDAYS: dict[date, tuple[str, str]] = {
     date(2026, 11, 10): ("HOLIDAY", "Diwali-Balipratipada"),
     date(2026, 11, 24): ("HOLIDAY", "Prakash Gurpurb Sri Guru Nanak Dev"),
     date(2026, 12, 25): ("HOLIDAY", "Christmas"),
+    # 2027 (NSE/CMTR/78111, Circular Ref. No. 173/2026, dated 22 Dec 2026)
+    date(2027, 1, 26): ("HOLIDAY", "Republic Day"),
+    date(2027, 3, 10): ("HOLIDAY", "Ramzan Id (Id-Ul-Fitr)"),
+    date(2027, 3, 22): ("HOLIDAY", "Holi"),
+    date(2027, 3, 26): ("HOLIDAY", "Good Friday"),
+    date(2027, 4, 14): ("HOLIDAY", "Dr. Babasaheb Ambedkar Jayanti"),
+    date(2027, 4, 15): ("HOLIDAY", "Shri Ram Navami"),
+    date(2027, 4, 19): ("HOLIDAY", "Shri Mahavir Jayanti"),
+    date(2027, 5, 17): ("HOLIDAY", "Bakri Id"),
+    date(2027, 6, 16): ("HOLIDAY", "Muharram"),
+    date(2027, 10, 29): ("MUHURAT", "Diwali Laxmi Pujan (Muhurat Trading)"),
 }
 
 # Market regular hours (IST)
