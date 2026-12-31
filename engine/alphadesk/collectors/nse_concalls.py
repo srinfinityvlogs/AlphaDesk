@@ -19,12 +19,13 @@ use only, consistent with the other NSE collectors. BSE carries the same
 filings but its API refuses non-browser clients, and aggregators
 (concall.in, DalalOS, Apify actors) are paid — neither is used.
 
-Summaries: no LLM key is available, so ``summary_json`` is *extractive* —
-keyword-section quotes lifted verbatim from the transcript PDF text and
-labelled ``method: "extractive"``. The shape is LLM-ready: a future
-summariser (env ``OPENAI_API_KEY`` or ``ANTHROPIC_API_KEY``) can overwrite
-``summary_json`` with the same ``sections``/``key_quotes`` keys and
-``method: "llm"``; nothing here calls a paid API.
+Summaries: by default ``summary_json`` is *extractive* — keyword-section
+quotes lifted verbatim from the transcript PDF text and labelled
+``method: "extractive"``. When an OpenAI-compatible LLM is configured
+(``LLM_API_KEY``/provider key + ``LLM_MODEL``, see ``llm_summary.py`` and
+``.env.example``), ``sync-concalls`` stores ``method: "llm"`` summaries with
+the same ``sections``/``key_quotes`` shape and falls back to extractive on
+any API/JSON error. No key = no external API call.
 """
 
 from __future__ import annotations
@@ -34,9 +35,9 @@ import json
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.engine import Connection
 
 from alphadesk.collectors.http_client import PoliteHttpClient, SourceBlockedError
@@ -358,10 +359,18 @@ def sync_concalls(
     source_id: int | None = None,
     summarise: bool = True,
     max_summaries: int = 40,
+    summariser: Callable[[str, dict[str, Any] | None], dict[str, Any] | None] | None = None,
+    upgrade_extractive: bool = False,
 ) -> dict[str, Any]:
     """Fetch NSE announcements for [start, end] and upsert concalls. Fail-soft
     per transcript PDF; raises only when the announcements fetch itself fails
-    (the pipeline wrapper logs it and keeps prior data)."""
+    (the pipeline wrapper logs it and keeps prior data).
+
+    ``summariser`` receives (transcript_text, context) and returns the stored
+    summary shape; defaults to :func:`extractive_summary`. With
+    ``upgrade_extractive=True`` calls that already hold an extractive summary
+    are re-summarised, but only an ``llm`` result replaces them (a failed LLM
+    call never overwrites an existing summary)."""
     client.prime_session("https://www.nseindia.com/companies-listing/corporate-filings-announcements")
     raw, _cached = client.fetch_cached(
         announcements_url(start, end),
@@ -378,12 +387,15 @@ def sync_concalls(
     filings = parse_announcements(rows if isinstance(rows, list) else [])
     merged = merge_filings(filings)
 
-    stock_ids = {
-        sym: sid for sym, sid in conn.execute(
-            select(Stock.symbol, Stock.stock_id)).all()
-    }
+    summarise_fn = summariser or (lambda text, _ctx: extractive_summary(text))
+    stock_rows = conn.execute(
+        select(Stock.symbol, Stock.stock_id, Stock.company_name)).all()
+    stock_ids = {sym: sid for sym, sid, _name in stock_rows}
+    stock_names = {sym: name for sym, _sid, name in stock_rows}
     now = datetime.now(timezone.utc)
-    upserts, skipped_unknown, summarised = [], 0, 0
+    upserts, skipped_unknown, summarised, upgraded = [], 0, 0, 0
+    summary_attempts = 0
+    max_summary_attempts = max(0, max_summaries) + 20
     for row in merged.values():
         sid = stock_ids.get(row["symbol"])
         if sid is None:
@@ -393,16 +405,40 @@ def sync_concalls(
             select(Concall.__table__).where(Concall.stock_id == sid,
                                             Concall.call_date == row["call_date"])
         ).mappings().one_or_none()
-        summary = existing["summary_json"] if existing else None
+        existing_summary = existing["summary_json"] if existing else None
+        has_summary = isinstance(existing_summary, dict) and bool(existing_summary.get("sections"))
+        summary = existing_summary
         transcript_url = row["transcript_url"] or (existing["transcript_url"] if existing else None)
-        if summarise and transcript_url and not summary and summarised < max_summaries:
+        needs_summary = (
+            summarise
+            and transcript_url
+            and (summarised + upgraded) < max_summaries
+            and summary_attempts < max_summary_attempts
+            and (
+                not has_summary
+                or (upgrade_extractive and existing_summary.get("method") != "llm")
+            )
+        )
+        if needs_summary:
+            summary_attempts += 1
             try:
                 pdf, _c = client.fetch_cached(
                     transcript_url,
                     f"concalls/{row['symbol']}_{row['call_date']:%Y%m%d}_transcript.pdf")
-                summary = extractive_summary(pdf_text(pdf))
-                if summary:
-                    summarised += 1
+                ctx = {
+                    "symbol": row["symbol"],
+                    "company_name": stock_names.get(row["symbol"]),
+                    "quarter": row["quarter"] or (existing["quarter"] if existing else None),
+                    "call_date": row["call_date"].isoformat(),
+                }
+                candidate = summarise_fn(pdf_text(pdf), ctx)
+                if candidate:
+                    if not has_summary:
+                        summary = candidate
+                        summarised += 1
+                    elif candidate.get("method") == "llm":
+                        summary = candidate
+                        upgraded += 1
             except Exception as exc:  # blocked/oversized PDF: keep links only
                 logger.warning("Transcript fetch/summary failed for %s %s: %s",
                                row["symbol"], row["call_date"], exc)
@@ -427,5 +463,89 @@ def sync_concalls(
         "filings_matched": len(filings),
         "calls_upserted": written,
         "summaries_created": summarised,
+        "summaries_upgraded": upgraded,
         "skipped_unknown_symbol": skipped_unknown,
+    }
+
+
+def summarize_existing_concalls(
+    conn: Connection,
+    client: PoliteHttpClient,
+    *,
+    summariser: Callable[[str, dict[str, Any] | None], dict[str, Any] | None],
+    limit: int = 40,
+    upgrade_extractive: bool = False,
+    refresh_cache: bool = False,
+) -> dict[str, Any]:
+    """Generate missing/upgraded summaries for stored calls with transcripts.
+
+    Targets the newest calls first and caps created+upgraded summaries at
+    ``limit`` per run. Uses cached transcript PDFs when present (no NSE
+    request); missing PDFs are fetched via ``client``. An existing summary is
+    only replaced by a ``method="llm"`` result, so a failed LLM call never
+    overwrites an extractive summary.
+    """
+    rows = conn.execute(
+        select(
+            Concall.stock_id, Concall.call_date, Concall.transcript_url,
+            Concall.quarter, Concall.summary_json,
+            Stock.symbol, Stock.company_name,
+        )
+        .join(Stock, Stock.stock_id == Concall.stock_id)
+        .where(Concall.transcript_url.is_not(None))
+        .order_by(Concall.call_date.desc(), Stock.symbol)
+    ).mappings().all()
+    now = datetime.now(timezone.utc)
+    scanned, attempted, created, upgraded, failed = len(rows), 0, 0, 0, 0
+    # Bound total attempts too, so a fail-soft summariser (LLM down, PDFs with
+    # no extractable text) cannot turn one capped run into hundreds of calls.
+    max_attempts = max(0, limit) + 20
+    for row in rows:
+        existing = row["summary_json"]
+        has_summary = isinstance(existing, dict) and bool(existing.get("sections"))
+        if has_summary and not (upgrade_extractive and existing.get("method") != "llm"):
+            continue
+        if created + upgraded >= max(0, limit) or attempted >= max_attempts:
+            break
+        attempted += 1
+        try:
+            pdf, _cached = client.fetch_cached(
+                row["transcript_url"],
+                f"concalls/{row['symbol']}_{row['call_date']:%Y%m%d}_transcript.pdf",
+                refresh_cache=refresh_cache,
+            )
+            ctx = {
+                "symbol": row["symbol"],
+                "company_name": row["company_name"],
+                "quarter": row["quarter"],
+                "call_date": row["call_date"].isoformat(),
+            }
+            candidate = summariser(pdf_text(pdf), ctx)
+        except Exception as exc:  # blocked/oversized PDF: leave row as-is
+            failed += 1
+            logger.warning("Transcript fetch/summary failed for %s %s: %s",
+                           row["symbol"], row["call_date"], exc)
+            continue
+        if not candidate:
+            continue
+        if not has_summary:
+            new_summary = candidate
+            created += 1
+        elif candidate.get("method") == "llm":
+            new_summary = candidate
+            upgraded += 1
+        else:
+            continue
+        conn.execute(
+            update(Concall)
+            .where(Concall.stock_id == row["stock_id"],
+                   Concall.call_date == row["call_date"])
+            .values(summary_json=new_summary, updated_at=now)
+        )
+    return {
+        "transcripts_with_url": scanned,
+        "attempted": attempted,
+        "summaries_created": created,
+        "summaries_upgraded": upgraded,
+        "failed": failed,
     }

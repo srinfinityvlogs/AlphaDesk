@@ -215,6 +215,9 @@ which are not in the shipped `launchd` template):
 # --- weekly backup (Saturday 10:00 IST) ---
 0 10 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backup >> ../data/backup_cron.log 2>&1
 
+# --- monthly Neon maintenance (1st 09:00 IST; retention prune + VACUUM ANALYZE) ---
+0 9 1 * * cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk prune-db --vacuum >> ../data/prune_cron.log 2>&1
+
 # --- optional Phase 6 weekly refresh (Saturday 11:00 IST; can take a while) ---
 0 11 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backfill-history >> ../data/history_cron.log 2>&1 && .venv/bin/alphadesk run-studies >> ../data/studies_cron.log 2>&1
 
@@ -240,6 +243,7 @@ What each line does and why the order matters:
 | 19:45 | Mon–Fri | `alphadesk sync-flows` | NSE FII/DII latest session + Upstox `NSE_CASH` + new NSDL FPI fortnight + `flow_v1.0`. Must finish before `alert-health` checks flows freshness. |
 | 19:50 | Mon–Fri | `alphadesk alert-health` | `ops_v1.0` health checks → Telegram digest **only when issues are new/changed** (see §3B). Logs to `data/health_cron.log`; state in `dataset_freshness.ops_health`. |
 | 10:00 | Sat | `alphadesk backup` | Writes `data/backups/alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`, prunes to the last 7, logs `backup` run + `ops_backups` freshness (see §3B). |
+| 09:00 | 1st of month | `alphadesk prune-db --vacuum` | Retention prune (derived history only; prices are never pruned) + `VACUUM (ANALYZE)` on the 7 large tables. Run `--dry-run` first to see row counts; a full vacuum takes seconds on current size. Installed in the Mac crontab; remove with the other AlphaDesk lines when local runs are no longer needed. |
 | 11:00 | Sat (optional) | `backfill-history` && `run-studies` | Local-only Phase 6 refresh; can take a while when fetching new sessions for 2,659 symbols. Remove this line too when local runs are no longer needed. |
 | Every 5 min 09:15–15:30 | Mon–Fri (optional, **not installed**) | `alphadesk intraday-breadth` | Phase 8 `intraday_v1.0` aggregate sample per 5-min slot; guards skip holidays/outside session with no writes. Needs `UPSTOX_ANALYTICS_TOKEN` in root `.env`. See §3C. Remove with the other lines when local runs are no longer needed. |
 | 10:30 | Sat (optional, **not installed**) | `alphadesk backfill-index-valuations --years 7` | Phase 9 `index_val_v1.0` weekly NSE valuation archive refresh (idempotent upsert; one-time 7Y backfill already loaded: 40,238 rows). See §3D. Remove with the other lines when local runs are no longer needed. |
@@ -251,6 +255,40 @@ Notes:
 - `daily` is safe to run earlier too: it defers today's session until after the NSE publish window and catches up missed evenings with its 7-day lookback.
 - Optional belt-and-braces: add a local 19:55 IST `alphadesk generate-report --type final` — the 20:00 GitHub Action will then simply return `NO_CHANGE` if nothing changed, or create revision 2 if flows arrived between the two runs.
 - If `sync-flows` sometimes takes longer than 5 minutes on an NSDL fortnight release, run `alert-health` at `55 19` instead of `50 19` (it will simply report anything stale until the next run).
+
+### Con-calls sync & optional LLM summaries
+
+`alphadesk sync-concalls` pulls NSE announcements (default 45-day window; add
+`--end YYYY-MM-DD` to backfill older windows) and merges schedules, transcripts,
+investor presentations and recordings into one `concalls` row per call. With no
+LLM key it stores deterministic extractive keyword quotes (`method: "extractive"`).
+Transcript PDFs are cached under `data/raw/concalls/`.
+
+To enable AI summaries, add an OpenAI-compatible key + model to root `.env`
+(free-tier examples in `.env.example`): `GEMINI_API_KEY` + `LLM_MODEL`, or
+`GROQ_API_KEY` + `LLM_MODEL`, or `OPENROUTER_API_KEY` + `LLM_MODEL`; generic /
+custom endpoint: `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL`. If you store
+more than one provider key, set `LLM_PROVIDER=gemini|groq|openrouter|openai`
+to choose which one is used. These keys are engine-only, read from the local
+root `.env` by the Mac cron/manual commands: **Vercel does not need them**
+(the web app only displays summaries already stored in Neon) and GitHub
+Actions does not run `sync-concalls`/`summarize-concalls`. Transcript text is
+then sent to the active provider's API. If the call fails (HTTP error, invalid
+JSON) the engine falls back to the extractive summary; an existing extractive
+summary is only replaced when an LLM result succeeds. The web labels the two as
+**AI summary** and **Extractive**.
+
+```bash
+cd engine
+.venv/bin/alphadesk sync-concalls --days 45                      # announcements + summaries
+.venv/bin/alphadesk summarize-concalls --limit 40                # backfill/upgrade from cached PDFs
+.venv/bin/alphadesk summarize-concalls --limit 40 --refresh-pdf  # refetch transcript PDFs
+```
+
+`summarize-concalls` walks stored calls that have a transcript, newest first,
+and caps new/upgraded summaries per run (`--limit`, default 40) — repeat it to
+drain a backlog without hammering a free-tier LLM quota. `sync-concalls` also
+accepts `--max-summaries N` (default 40) and `--no-summaries`.
 
 > ### ⚠️ Remove these cron entries when local Mac runs are no longer needed
 >
@@ -426,6 +464,7 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 | `APP_BASE_URL` | Optional reports + health alerts | No | Public web URL for links inside Telegram messages |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_USE_TLS` | Optional report email delivery | No | SMTP server for `alphadesk deliver-report --channel email` (PDF attached). Gmail: `smtp.gmail.com:587` + app password |
 | `REPORT_EMAIL_FROM` / `REPORT_EMAIL_TO` | Optional report email delivery | No | Sender/recipient; email is skipped unless host + from + to are all set |
+| `GEMINI_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `LLM_API_KEY` + `LLM_MODEL` | Optional con-call LLM summaries | No | OpenAI-compatible provider key + model. `LLM_API_KEY` uses `LLM_BASE_URL` (default OpenAI); provider keys use that provider's OpenAI-compatible URL. `LLM_PROVIDER=gemini\|groq\|openrouter\|openai` picks the active provider when several keys are present (default order Gemini → Groq → OpenRouter → OpenAI). Unconfigured = deterministic extractive summaries, no external API call. Optional `LLM_BASE_URL`, `LLM_MAX_INPUT_CHARS` (18000), `LLM_TIMEOUT_SECONDS` (90). Engine-only (local `.env`); not needed on Vercel — the web app only reads stored summaries |
 | `DATA_DIR` | Engine | No | Default `data` (backups go to `<DATA_DIR>/backups/` by default) |
 | `INITIAL_BACKFILL_MONTHS` | Engine | No | Default `18` |
 | **`APP_ACCESS_PIN`** | **Web only** | **No** | **Optional single-PIN access gate. Gate is OFF when unset. Set the same value in Vercel (then redeploy) and optionally `web/.env.local`. Changing it logs everyone out. Keep it long and private — it is the only thing protecting the site if the Vercel URL leaks** |

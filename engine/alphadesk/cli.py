@@ -46,6 +46,7 @@ REVALIDATE_COMMANDS = {
     "backfill-fpi-sectors",
     "sync-fii-dii",
     "sync-concalls",
+    "summarize-concalls",
     "sync-deals",
     "sync-shareholding",
     "import-fpi-sectors",
@@ -147,7 +148,19 @@ def _main() -> None:
     )
     p_concalls.add_argument("--days", type=int, default=45, help="Announcement lookback window in days (default: 45)")
     p_concalls.add_argument("--end", type=str, default=None, help="Window end YYYY-MM-DD (default: today IST)")
-    p_concalls.add_argument("--no-summaries", action="store_true", help="Skip transcript PDF download + extractive summaries")
+    p_concalls.add_argument("--no-summaries", action="store_true",
+                            help="Skip transcript PDF download + summaries")
+    p_concalls.add_argument("--max-summaries", type=int, default=40,
+                            help="Cap new/upgraded summaries per run (default: 40; LLM calls are rate-limited)")
+    p_sum_concalls = sub.add_parser(
+        "summarize-concalls",
+        help="Backfill/upgrade summaries for stored con-calls with transcripts "
+             "(uses cached PDFs; LLM when configured, else extractive)",
+    )
+    p_sum_concalls.add_argument("--limit", type=int, default=40,
+                                help="Max new/upgraded summaries this run (default: 40)")
+    p_sum_concalls.add_argument("--refresh-pdf", action="store_true",
+                                help="Ignore cached transcript PDFs and refetch them")
     p_deals = sub.add_parser(
         "sync-deals",
         help="Sync NSE bulk + block deal disclosures (historical CSV range; archive fallback)",
@@ -346,6 +359,7 @@ def _main() -> None:
             run_manual_fpi_import,
             run_manual_results_import,
             run_seed_master,
+            run_summarize_concalls,
             run_sync_concalls,
             run_sync_deals,
             run_sync_fii_dii,
@@ -556,8 +570,15 @@ def _main() -> None:
             engine, settings, days=args.days,
             end=date.fromisoformat(args.end) if args.end else None,
             summarise=not args.no_summaries,
+            max_summaries=args.max_summaries,
         )
         print(f"Con-calls: {res}")
+    elif args.cmd == "summarize-concalls":
+        init_schema(engine)
+        res = run_summarize_concalls(
+            engine, settings, limit=args.limit, refresh_pdf=args.refresh_pdf,
+        )
+        print(f"Con-call summaries: {res}")
     elif args.cmd == "sync-deals":
         init_schema(engine)
         res = run_sync_deals(

@@ -233,6 +233,83 @@ class IntradayConfig:
     mainboard_series: tuple[str, ...] = ("EQ", "BE", "BZ")
 
 
+_LLM_PROVIDER_URLS = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "openai": "https://api.openai.com/v1",
+}
+_LLM_PROVIDER_KEYS = {
+    "gemini": "GEMINI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "openai": "OPENAI_API_KEY",
+}
+
+
+def _llm_provider() -> str:
+    return os.getenv("LLM_PROVIDER", "").strip().lower()
+
+
+def _default_llm_api_key() -> str:
+    explicit = os.getenv("LLM_API_KEY", "").strip()
+    if explicit:
+        return explicit
+    provider = _llm_provider()
+    if provider:
+        key_var = _LLM_PROVIDER_KEYS.get(provider)
+        return os.getenv(key_var, "").strip() if key_var else ""
+    for var in _LLM_PROVIDER_KEYS.values():
+        value = os.getenv(var, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _default_llm_base_url() -> str:
+    """Default OpenAI-compatible base URL for the selected/available key."""
+    explicit = os.getenv("LLM_BASE_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    provider = _llm_provider()
+    if provider:
+        return _LLM_PROVIDER_URLS.get(provider, "")
+    if os.getenv("LLM_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip():
+        return _LLM_PROVIDER_URLS["openai"]
+    for name in ("gemini", "groq", "openrouter"):
+        if os.getenv(_LLM_PROVIDER_KEYS[name], "").strip():
+            return _LLM_PROVIDER_URLS[name]
+    return ""
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    """Optional LLM summariser for con-call transcripts (OpenAI-compatible API).
+
+    Free-tier friendly: Gemini, Groq and OpenRouter all expose an
+    OpenAI-compatible ``/chat/completions`` endpoint. Set ``LLM_PROVIDER``
+    (``gemini`` / ``groq`` / ``openrouter`` / ``openai``) to pick one when
+    several provider keys are present; without it the first configured key in
+    the order ``LLM_API_KEY`` → Gemini → Groq → OpenRouter → OpenAI is used.
+    Unconfigured (no key or no model) leaves ``sync-concalls`` on
+    deterministic extractive summaries.
+    """
+
+    api_key: str = field(default_factory=_default_llm_api_key)
+    model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "").strip())
+    base_url: str = field(default_factory=_default_llm_base_url)
+    max_input_chars: int = field(
+        default_factory=lambda: int(os.getenv("LLM_MAX_INPUT_CHARS", "18000") or "18000")
+    )
+    timeout_s: int = field(
+        default_factory=lambda: int(os.getenv("LLM_TIMEOUT_SECONDS", "90") or "90")
+    )
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key and self.model and self.base_url)
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = field(default_factory=lambda: os.getenv("APP_NAME", "AlphaDesk"))
@@ -271,6 +348,7 @@ class Settings:
     research: "ResearchConfig" = field(default_factory=lambda: ResearchConfig())
     ops: OpsConfig = field(default_factory=OpsConfig)
     intraday: IntradayConfig = field(default_factory=IntradayConfig)
+    llm: LlmConfig = field(default_factory=LlmConfig)
 
     @property
     def raw_dir(self) -> Path:
@@ -313,5 +391,6 @@ def get_settings(db_override: str | None = None) -> Settings:
             research=base.research,
             ops=base.ops,
             intraday=base.intraday,
+            llm=base.llm,
         )
     return base

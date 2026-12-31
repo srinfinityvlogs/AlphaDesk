@@ -83,6 +83,7 @@ export default async function ConcallDetailPage({
   ].filter(Boolean) as Array<{ label: string; href: string }>;
 
   const summary = detail.summary;
+  const isLlm = summary?.method === "llm";
   const sections = summary?.sections ?? {};
   const sectionKeys = Object.keys(SECTION_LABELS).filter((k) => sections[k]?.length);
 
@@ -112,11 +113,11 @@ export default async function ConcallDetailPage({
 
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="space-y-5 lg:col-span-2">
-          {summary && sectionKeys.length > 0 ? (
+          {summary && (sectionKeys.length > 0 || (summary.key_quotes?.length ?? 0) > 0) ? (
             <Panel>
               <PanelHeader
                 title="Call summary"
-                eyebrow={summary.method === "llm" ? "AI summary" : "Extractive summary"}
+                eyebrow={isLlm ? "AI summary" : "Extractive summary"}
                 subtitle={
                   summary.note ??
                   "Verbatim quotes selected by keyword from the transcript — not AI-generated. Read the transcript for context."
@@ -126,7 +127,7 @@ export default async function ConcallDetailPage({
                 {summary.key_quotes && summary.key_quotes.length > 0 && (
                   <div>
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-subtle">
-                      Key quotes
+                      {isLlm ? "Key points" : "Key quotes"}
                     </h3>
                     <ul className="mt-2 space-y-2">
                       {summary.key_quotes.map((q, i) => (
@@ -134,7 +135,7 @@ export default async function ConcallDetailPage({
                           key={i}
                           className="border-l-2 border-brand/40 pl-3 text-sm leading-relaxed text-ink"
                         >
-                          “{q}”
+                          {isLlm ? q : `“${q}”`}
                         </li>
                       ))}
                     </ul>
@@ -147,7 +148,7 @@ export default async function ConcallDetailPage({
                     </h3>
                     <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-muted">
                       {sections[key].map((q, i) => (
-                        <li key={i}>“{q}”</li>
+                        <li key={i}>{isLlm ? q : `“${q}”`}</li>
                       ))}
                     </ul>
                   </div>
@@ -157,7 +158,7 @@ export default async function ConcallDetailPage({
           ) : (
             <Callout tone="info" title="No summary for this call">
               {detail.transcript_url
-                ? "The transcript is linked on the right; an extractive summary is generated during sync-concalls when the PDF text can be read."
+                ? "The transcript is linked on the right; a summary (AI-generated when an LLM key is configured, otherwise extractive keyword quotes) is generated during sync-concalls when the PDF text can be read."
                 : "No transcript has been filed for this call yet — check the documents on the right and re-run sync-concalls after the call."}
             </Callout>
           )}

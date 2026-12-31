@@ -21,6 +21,7 @@ from alphadesk.collectors.nse_concalls import (
     parse_call_date,
     parse_call_time,
     parse_quarter,
+    summarize_existing_concalls,
     sync_concalls,
 )
 from alphadesk.db import init_schema
@@ -185,3 +186,147 @@ def test_sync_unknown_symbol_skipped(engine):
         res = sync_concalls(conn, FakeClient([row]), date(2026, 12, 1), date(2026, 12, 29))
     assert res["skipped_unknown_symbol"] == 1
     assert res["calls_upserted"] == 0
+
+
+def test_sync_concalls_uses_injected_summariser(engine):
+    client = FakeClient([TRANSCRIPT])
+
+    def fake_summariser(text, ctx):
+        assert ctx["symbol"] == "AJAXENGG"
+        assert ctx["quarter"] == "Q2 FY27"
+        return {
+            "method": "llm",
+            "version": "llm_v1",
+            "sections": {"guidance": ["AI guidance point"]},
+            "key_quotes": ["AI key point"],
+            "note": "AI-generated summary",
+        }
+
+    with engine.begin() as conn:
+        res = sync_concalls(
+            conn, client, date(2026, 12, 1), date(2026, 12, 29),
+            summariser=fake_summariser,
+        )
+    assert res["summaries_created"] == 1
+    assert res["summaries_upgraded"] == 0
+    with Session(engine) as s:
+        row = s.execute(
+            select(Concall).where(Concall.call_date == date(2026, 12, 22))
+        ).scalar_one()
+        assert row.summary_json["method"] == "llm"
+        assert row.summary_json["sections"]["guidance"] == ["AI guidance point"]
+
+
+def test_sync_concalls_upgrades_extractive_only_with_llm(engine):
+    client = FakeClient([TRANSCRIPT])
+
+    def extractive(text, ctx):
+        return {
+            "method": "extractive", "version": "extractive_v1",
+            "sections": {"guidance": ["old quote"]}, "key_quotes": [],
+        }
+
+    with engine.begin() as conn:
+        sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                      summariser=extractive)
+    calls = []
+
+    def llm(text, ctx):
+        calls.append(1)
+        return {
+            "method": "llm", "version": "llm_v1",
+            "sections": {"guidance": ["new AI point"]}, "key_quotes": ["point"],
+        }
+
+    # Without upgrade_extractive an existing summary is left alone.
+    with engine.begin() as conn:
+        res = sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                            summariser=llm)
+    assert res["summaries_created"] == 0 and res["summaries_upgraded"] == 0
+    assert not calls
+
+    # A failed LLM (fallback returns extractive) never overwrites the existing summary.
+    with engine.begin() as conn:
+        res = sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                            summariser=extractive, upgrade_extractive=True)
+    assert res["summaries_created"] == 0 and res["summaries_upgraded"] == 0
+
+    # A successful LLM summary upgrades it.
+    with engine.begin() as conn:
+        res = sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                            summariser=llm, upgrade_extractive=True)
+    assert res["summaries_created"] == 0 and res["summaries_upgraded"] == 1
+    with Session(engine) as s:
+        row = s.execute(
+            select(Concall).where(Concall.call_date == date(2026, 12, 22))
+        ).scalar_one()
+        assert row.summary_json["method"] == "llm"
+        assert row.summary_json["sections"]["guidance"] == ["new AI point"]
+
+
+def test_sync_concalls_max_summaries_cap(engine):
+    # Two transcript-bearing calls in the window, cap = 1 -> only one summarised.
+    other = dict(TRANSCRIPT, symbol="UTI", attchmntText="UTI transcript",
+                 voiceSummary="Transcript of the earnings call conducted on December 22, 2026.",
+                 attchmntFile="https://nsearchives.nseindia.in/corporate/UTI_transcript.pdf")
+    client = FakeClient([TRANSCRIPT, other])
+
+    def fake_summariser(text, ctx):
+        return {"method": "llm", "version": "llm_v1",
+                "sections": {"guidance": ["point"]}, "key_quotes": []}
+
+    with engine.begin() as conn:
+        res = sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                            summariser=fake_summariser, max_summaries=1)
+    assert res["summaries_created"] == 1
+
+
+def test_summarize_existing_concalls_backfills_and_upgrades(engine):
+    client = FakeClient([TRANSCRIPT])
+    with engine.begin() as conn:
+        sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                      summarise=False)
+
+    def extractive(text, ctx):
+        return {"method": "extractive", "version": "extractive_v1",
+                "sections": {"guidance": ["old quote"]}, "key_quotes": []}
+
+    def llm(text, ctx):
+        return {"method": "llm", "version": "llm_v1",
+                "sections": {"guidance": ["new AI point"]}, "key_quotes": []}
+
+    with engine.begin() as conn:
+        res = summarize_existing_concalls(
+            conn, client, summariser=extractive, limit=40)
+    assert res["transcripts_with_url"] == 1
+    assert res["summaries_created"] == 1 and res["summaries_upgraded"] == 0
+
+    with engine.begin() as conn:
+        res = summarize_existing_concalls(
+            conn, client, summariser=llm, limit=40, upgrade_extractive=True)
+    assert res["summaries_created"] == 0 and res["summaries_upgraded"] == 1
+
+    with Session(engine) as s:
+        row = s.execute(
+            select(Concall).where(Concall.call_date == date(2026, 12, 22))
+        ).scalar_one()
+        assert row.summary_json["method"] == "llm"
+        assert row.summary_json["sections"]["guidance"] == ["new AI point"]
+
+
+def test_summarize_existing_concalls_none_result_not_stored(engine):
+    client = FakeClient([TRANSCRIPT])
+    with engine.begin() as conn:
+        sync_concalls(conn, client, date(2026, 12, 1), date(2026, 12, 29),
+                      summarise=False)
+    with engine.begin() as conn:
+        res = summarize_existing_concalls(
+            conn, client, summariser=lambda text, ctx: None, limit=40)
+    assert res["attempted"] == 1
+    assert res["summaries_created"] == 0 and res["summaries_upgraded"] == 0
+    assert res["failed"] == 0
+    with Session(engine) as s:
+        row = s.execute(
+            select(Concall).where(Concall.call_date == date(2026, 12, 22))
+        ).scalar_one()
+        assert not isinstance(row.summary_json, dict)

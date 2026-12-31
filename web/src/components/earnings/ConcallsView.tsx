@@ -143,8 +143,15 @@ export function ConcallsView({
                 </td>
                 <td className="px-4 py-2.5 text-xs">
                   {r.has_summary ? (
-                    <span className="rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand">
-                      Extractive
+                    <span
+                      className="rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand"
+                      title={
+                        r.summary_method === "llm"
+                          ? "AI-generated summary from the transcript"
+                          : "Extractive keyword quotes from the transcript"
+                      }
+                    >
+                      {r.summary_method === "llm" ? "AI summary" : "Extractive"}
                     </span>
                   ) : (
                     <span className="text-subtle">—</span>

@@ -36,6 +36,7 @@ function mapRow(r: Record<string, unknown>): ConcallRow {
     presentation_url: (r.presentation_url as string | null) ?? null,
     recording_url: (r.recording_url as string | null) ?? null,
     has_summary: Boolean(r.has_summary),
+    summary_method: (r.summary_method as string | null) ?? null,
   };
 }
 
@@ -43,7 +44,8 @@ const ROW_COLS = `
   s.symbol, s.company_name, sec.name AS sector_name,
   c.call_date::text AS call_date, c.call_time, c.quarter, c.title,
   c.transcript_url, c.presentation_url, c.recording_url,
-  (c.summary_json IS NOT NULL AND json_typeof(c.summary_json) = 'object') AS has_summary
+  (c.summary_json IS NOT NULL AND json_typeof(c.summary_json) = 'object') AS has_summary,
+  c.summary_json->>'method' AS summary_method
 `;
 
 const ROW_FROM = `

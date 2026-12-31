@@ -15,7 +15,7 @@ export default async function ConcallsPage() {
     <PageHeader
       eyebrow="Stock Intelligence · Earnings"
       title="Earnings con-calls — schedules, transcripts, recordings."
-      description="Conference-call intimations, transcripts, investor presentations and audio recordings filed with NSE under SEBI LODR Regulation 30, merged into one row per call. Summaries, where present, are extractive keyword quotes from the transcript — labelled as such, not AI-generated."
+      description="Conference-call intimations, transcripts, investor presentations and audio recordings filed with NSE under SEBI LODR Regulation 30, merged into one row per call. Summaries, where present, are labelled AI-generated (when an LLM key is configured) or extractive keyword quotes — always check the linked transcript."
       right={
         <Link
           href="/earnings"

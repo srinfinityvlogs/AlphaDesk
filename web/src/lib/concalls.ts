@@ -19,13 +19,15 @@ export interface ConcallRow {
   presentation_url: string | null;
   recording_url: string | null;
   has_summary: boolean;
+  /** "llm" for AI-generated summaries, "extractive" for keyword quotes, null if none. */
+  summary_method: string | null;
 }
 
 export interface ConcallsPayload {
   tableReady: boolean;
   upcoming: ConcallRow[];
   past: ConcallRow[];
-  /** Calls that have an extractive summary, regardless of how old (latest 300). */
+  /** Calls that have a summary (AI or extractive), regardless of how old (latest 300). */
   withSummary: ConcallRow[];
   computedAt: string;
 }
