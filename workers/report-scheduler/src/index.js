@@ -4,11 +4,14 @@
  * Fires on one daily polling cron trigger and acts only at these IST slots:
  *   Mon-Fri 08:30 / 16:15 / 20:00 IST — calls GitHub's workflow_dispatch API
  *     for .github/workflows/reports.yml with an explicit edition and IST date.
+ *   Mon-Fri 09:15-15:30 IST every 5 minutes — wakes the instabox box to store
+ *     one aggregate Upstox intraday-breadth sample for the current slot.
  *   Mon-Fri 19:30 / 19:45 / 20:15 IST — POSTs to the instabox ingest trigger so
  *     the box wakes from idle auto-pause and runs NSE EOD ingestion (daily,
- *     flows, then desk: deals, alerts, con-call announcements).
- *   Sat 10:00 IST — weekly maintenance on instabox (backup, index valuations,
+ *     flows, then desk: deals, alerts, con-call announcements + LLM summaries).
+ *   Sat 06:00 IST — weekly maintenance on instabox (backup, index valuations,
  *     20Y archive refresh + studies).
+ *   Sat 08:30 IST — weekly wrap report via GitHub Actions.
  *   First Sunday 09:00 IST — monthly prune-db --vacuum on instabox.
  *
  * Report generation and Telegram push stay in GitHub Actions; ingestion/ops
@@ -157,7 +160,7 @@ export async function dispatchReport(env, payload, options = {}) {
  * request cannot start a second overlapping run.
  *
  * @param {Record<string, string | undefined>} env
- * @param {{task: "daily" | "flows" | "desk" | "weekly" | "prune", reportDate: string}} payload
+ * @param {{task: "daily" | "flows" | "desk" | "intraday" | "weekly" | "prune", reportDate: string}} payload
  * @param {{fetchImpl?: typeof fetch, sleepImpl?: (ms: number) => Promise<void>}} [options]
  */
 export async function triggerIngest(env, payload, options = {}) {
@@ -242,10 +245,12 @@ function healthResponse(env) {
         morning: "08:30 Mon-Fri",
         prelim: "16:15 Mon-Fri",
         final: "20:00 Mon-Fri",
+        report_weekly: "08:30 Sat",
         ingest_daily: "19:30 Mon-Fri",
         ingest_flows: "19:45 Mon-Fri",
         ingest_desk: "20:15 Mon-Fri",
-        ingest_weekly: "10:00 Sat",
+        ingest_intraday: "09:15-15:30 every 5 min Mon-Fri",
+        ingest_weekly: "06:00 Sat",
         ingest_prune: "09:00 first Sun",
       },
     }),

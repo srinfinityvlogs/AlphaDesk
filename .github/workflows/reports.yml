@@ -1,11 +1,12 @@
 name: Automated reports
 
 # Phase 5 — AlphaDesk automated report editions (report_v1.0).
-# All schedule slots are IST (UTC+5:30) on weekdays; the engine itself checks the NSE
+# All schedule slots are IST (UTC+5:30); the engine itself checks the NSE
 # market calendar and skips weekends/holidays cleanly.
-#   08:30 IST morning pre-market
-#   16:15 IST preliminary
-#   20:00 IST final
+#   Mon-Fri 08:30 IST morning pre-market
+#   Mon-Fri 16:15 IST preliminary
+#   Mon-Fri 20:00 IST final
+#   Sat     08:30 IST weekly wrap (engine keys it to Friday's last session)
 #
 # The clock lives in the Cloudflare Worker at workers/report-scheduler, which
 # calls workflow_dispatch at those IST times with report_type, report_date and
@@ -31,6 +32,7 @@ on:
           - morning
           - prelim
           - final
+          - weekly
       report_date:
         description: "Report date YYYY-MM-DD (leave empty for today IST)"
         required: false
@@ -101,7 +103,7 @@ jobs:
             fi
           fi
           case "$req" in
-            morning|prelim|final) ;;
+            morning|prelim|final|weekly) ;;
             *)
               echo "::error::Unsupported report_type: $req"
               exit 1

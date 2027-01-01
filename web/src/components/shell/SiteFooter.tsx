@@ -57,7 +57,7 @@ export function SiteFooter() {
             <span className="rounded-md border border-line bg-surface px-2 py-1">study_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">ops_v1.0</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">intraday_v1.0</span>
-            <span className="rounded-md border border-line bg-surface px-2 py-1">EOD + optional intraday</span>
+            <span className="rounded-md border border-line bg-surface px-2 py-1">EOD + intraday breadth</span>
             <span className="rounded-md border border-line bg-surface px-2 py-1">India · IST</span>
           </div>
         </div>

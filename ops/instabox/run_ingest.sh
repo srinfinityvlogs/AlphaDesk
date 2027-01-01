@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # AlphaDesk scheduler task runner for the instabox box.
-# Usage: run_ingest.sh [daily|flows|desk|weekly|prune|all]
-#   daily  -> alphadesk daily --days 7 (NSE EOD + recompute)
-#   flows  -> alphadesk sync-flows, then alphadesk alert-health
-#   desk   -> alphadesk sync-deals --days 7, check-alerts, sync-concalls --days 45 --no-summaries
-#   weekly -> alphadesk backup --keep 7, backfill-index-valuations --years 7,
-#             backfill-history --refresh, run-studies
-#   prune  -> alphadesk prune-db --vacuum
-#   all    -> daily, flows, alert-health (manual catch-up)
+# Usage: run_ingest.sh [daily|flows|desk|intraday|weekly|prune|all]
+#   daily    -> alphadesk daily --days 7 (NSE EOD + recompute)
+#   flows    -> alphadesk sync-flows, then alphadesk alert-health
+#   desk     -> alphadesk sync-deals --days 7, check-alerts,
+#               sync-concalls --days 45 --no-summaries, summarize-concalls --limit 40 (LLM)
+#   intraday -> alphadesk intraday-breadth (one aggregate Upstox sample for the current 5-min slot)
+#   weekly   -> alphadesk backup --keep 7, backfill-index-valuations --years 7,
+#               backfill-history --refresh, run-studies
+#   prune    -> alphadesk prune-db --vacuum
+#   all      -> daily, flows, alert-health (manual catch-up)
 set -uo pipefail
 
 TASK="${1:-all}"
@@ -55,6 +57,10 @@ case "$TASK" in
     run_step sync-deals "$ALPHADESK" sync-deals --days 7
     run_step check-alerts "$ALPHADESK" check-alerts
     run_step sync-concalls "$ALPHADESK" sync-concalls --days 45 --no-summaries
+    run_step summarize-concalls "$ALPHADESK" summarize-concalls --limit 40
+    ;;
+  intraday)
+    run_step intraday "$ALPHADESK" intraday-breadth
     ;;
   weekly)
     run_step backup "$ALPHADESK" backup --keep 7
@@ -71,7 +77,7 @@ case "$TASK" in
     run_step alert-health "$ALPHADESK" alert-health
     ;;
   *)
-    echo "unknown task: $TASK (expected daily|flows|desk|weekly|prune|all)"
+    echo "unknown task: $TASK (expected daily|flows|desk|intraday|weekly|prune|all)"
     exit 2
     ;;
 esac

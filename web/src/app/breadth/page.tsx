@@ -21,7 +21,7 @@ export default async function BreadthPage() {
         <PageHeader
           eyebrow="Market Breadth · breadth_v1.0"
           title="How broad is the move?"
-          description="Equal-weight participation of NSE mainboard stocks: advances vs declines, share above key moving averages, new highs and lows, trend stages and a 10-check regime — plus an optional intraday near-high / near-low layer from broker quotes every 5 minutes, 09:15–15:30 IST."
+          description="Equal-weight participation of NSE mainboard stocks: advances vs declines, share above key moving averages, new highs and lows, trend stages and a 10-check regime — plus a scheduled intraday near-high / near-low layer from broker quotes every 5 minutes, 09:15–15:30 IST."
         />
         <DbDisconnected db={db} />
       </>
@@ -42,7 +42,7 @@ export default async function BreadthPage() {
         <PageHeader
           eyebrow="Market Breadth · breadth_v1.0"
           title="How broad is the move?"
-          description="Equal-weight participation of NSE mainboard stocks, calculated from official EOD prices, plus an optional intraday broker-quote layer."
+          description="Equal-weight participation of NSE mainboard stocks, calculated from official EOD prices, plus a scheduled intraday broker-quote layer."
         />
         <DbDisconnected db={{ configured: true, connected: false, error: data.err.message }} />
       </>
@@ -70,11 +70,11 @@ export default async function BreadthPage() {
               Equal-weight participation of the active NSE mainboard universe (EQ / BE / BZ; ETFs
               and REITs excluded). History: {rows.length} sessions,{" "}
               {fmtDateIN(rows[0].trade_date)} → {fmtDateIN(latest.trade_date)}. The EOD breadth
-              below is calculated from official EOD prices; the intraday layer is an optional
+              below is calculated from official EOD prices; the intraday layer is a scheduled
               broker-quote feed (intraday_v1.0) with its own freshness.
             </>
           ) : (
-            "Equal-weight participation of the active NSE mainboard universe, calculated from official EOD prices, plus an optional intraday broker-quote layer."
+            "Equal-weight participation of the active NSE mainboard universe, calculated from official EOD prices, plus a scheduled intraday broker-quote layer."
           )
         }
         right={

@@ -147,10 +147,11 @@ export function IntradayBreadthSection({
             </Callout>
           ) : (
             <Callout tone="info" title="No intraday samples stored yet" icon={<Activity className="h-4 w-4" />}>
-              Intraday breadth is collected only while the market is open. From{" "}
-              <code className={CODE}>engine/</code> run{" "}
+              The scheduled job wakes the instabox box every 5 minutes from 09:15 to 15:30 IST on
+              NSE trading days, so the first sample appears after the first scheduled slot. You can
+              also run it from <code className={CODE}>engine/</code>:{" "}
               <code className={CODE}>.venv/bin/alphadesk intraday-breadth</code> on a trading day
-              between 09:15 and 15:30 IST, or install the optional local cron below.{" "}
+              between 09:15 and 15:30 IST.{" "}
               <code className={CODE}>--dry-run</code> tests the token and quote coverage without
               writing anything.
             </Callout>
@@ -187,22 +188,22 @@ export function IntradayBreadthSection({
             <div className="rounded-xl border border-line bg-surface-2 px-4 py-3.5">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-subtle">
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-                How to turn it on (optional)
+                Schedule &amp; manual run
               </div>
               <p className="mt-2 text-[11.5px] leading-relaxed text-muted">
-                The feature is idle until the local job runs. Run it manually:
+                <span className="font-medium text-ink">Scheduled:</span> the Cloudflare Worker wakes
+                the instabox box every 5 minutes from 09:15 to 15:30 IST on weekdays; the job itself
+                skips NSE holidays and off-hours without touching the database. Check{" "}
+                <span className="font-medium text-ink">Data Health</span> or the box log if a slot
+                is missing.
               </p>
-              <pre className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface px-3 py-2 text-[10.5px] leading-relaxed text-ink">
+              <p className="mt-2 text-[11.5px] leading-relaxed text-muted">
+                Manual run / dry run from the repo or the box:
+              </p>
+              <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-surface px-3 py-2 text-[10.5px] leading-relaxed text-ink">
 {`cd engine
 .venv/bin/alphadesk intraday-breadth --dry-run
 .venv/bin/alphadesk intraday-breadth`}
-              </pre>
-              <p className="mt-2 text-[11.5px] leading-relaxed text-muted">
-                Optional local cron (macOS/Linux, runs only while the machine is awake; the job
-                itself skips holidays and off-hours):
-              </p>
-              <pre className="mt-1.5 overflow-x-auto rounded-lg border border-line bg-surface px-3 py-2 text-[10.5px] leading-relaxed text-ink">
-{`*/5 9-15 * * 1-5 cd /path/to/AlphaDesk/engine && .venv/bin/alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1`}
               </pre>
             </div>
           </div>
@@ -434,7 +435,7 @@ export function IntradayBreadthSection({
             of broker quotes (five batched requests for ~2,660 keys), not a tick WebSocket — it is
             a 5-minute picture of where stocks sit inside their day range, not a real-time tape.
             Upstox quotes can differ slightly from exchange closes, and the series exists only for
-            slots where the local job actually ran. Source: Upstox Market Quote v3 (Sourced) ·
+            slots where the scheduled job actually ran. Source: Upstox Market Quote v3 (Sourced) ·
             aggregate math (Calculated).
           </li>
         </ul>

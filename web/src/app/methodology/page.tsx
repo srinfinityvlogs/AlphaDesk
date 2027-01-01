@@ -36,7 +36,7 @@ export default function MethodologyPage() {
             <Badge tone="brand">report_v1.0</Badge>
             <Badge tone="brand">study_v1.0</Badge>
             <Badge tone="brand">intraday_v1.0</Badge>
-            <Badge tone="neutral">EOD + optional intraday</Badge>
+            <Badge tone="neutral">EOD + intraday breadth</Badge>
           </div>
         }
       />
@@ -341,7 +341,7 @@ export default function MethodologyPage() {
           <PanelHeader
             eyebrow="intraday_v1.0"
             title="Intraday breadth — broker quotes every 5 minutes"
-            subtitle="An optional, separate dataset (intraday_breadth) that never feeds the EOD breadth, indicators or reports. It is populated only when the local intraday-breadth job runs during market hours with an Upstox Analytics Token configured."
+            subtitle="An optional, separate dataset (intraday_breadth) that never feeds the EOD breadth, indicators or reports. It is populated by the scheduled instabox job on NSE trading days every 5 minutes during 09:15–15:30 IST with an Upstox Analytics Token configured."
             right={<Badge tone="neutral">Optional · aggregate only</Badge>}
           />
           <div className="overflow-x-auto px-5 py-2">
@@ -1360,13 +1360,13 @@ export default function MethodologyPage() {
             </div>
             <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-muted">
               <li>
-                <span className="font-medium text-ink">End-of-day core, optional intraday breadth.</span>{" "}
+                <span className="font-medium text-ink">End-of-day core, scheduled intraday breadth.</span>{" "}
                 Prices, indicators, EOD breadth, sectors, flows and reports are end-of-day: values
                 update after the NSE Bhavcopy and index files are published (~18:30 IST) and the
-                engine runs. The only intraday series is the optional broker-quote intraday breadth
+                engine runs. The only intraday series is the broker-quote intraday breadth
                 (<Formula>intraday_v1.0</Formula>) — 5-minute aggregate snapshots from 09:15 to 15:30
                 IST, one row per slot, never per-stock ticks, streaming quotes or live price charts —
-                and it exists only for slots where the local job actually ran.
+                and it exists only for slots where the scheduled job actually ran.
               </li>
               <li>
                 <span className="font-medium text-ink">Sector price tabs are price-only;</span>{" "}
@@ -1417,7 +1417,7 @@ export default function MethodologyPage() {
               <li>
                 <span className="font-medium text-ink">Reports are EOD-only and non-AI.</span>{" "}
                 Morning, preliminary and final editions are deterministic code output from stored
-                tables plus a Yahoo global snapshot and RSS link-outs (the optional intraday breadth
+                tables plus a Yahoo global snapshot and RSS link-outs (the intraday breadth
                 series is not an input). GIFT Nifty, intraday charts,
                 deal values, detailed corporate calendars and confirmed same-day filings have no
                 free stored source and are always shown as Unavailable. Preliminary index quotes

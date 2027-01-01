@@ -5,6 +5,7 @@ import worker, { dispatchReport, triggerIngest } from "../src/index.js";
 import {
   DIRECT_SCHEDULES,
   POLLING_CRON,
+  isIntradaySlot,
   resolveScheduledDispatch,
 } from "../src/schedule.js";
 
@@ -53,27 +54,68 @@ test("polling cron triggers the three IST weekday ingestion slots", () => {
   );
 });
 
-test("polling cron triggers Saturday weekly ops and first-Sunday monthly prune", () => {
-  // 2027-01-02 is a Saturday; 04:30 UTC = 10:00 IST -> weekly maintenance
+test("polling cron triggers weekday intraday breadth samples every 5 minutes 09:15-15:30 IST", () => {
+  // 2027-01-01 is a Friday; 03:45 UTC = 09:15 IST -> first intraday slot
   assert.deepEqual(
-    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T04:30:00Z")),
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-01T03:45:00Z")),
+    { kind: "ingest", task: "intraday", reportDate: "2027-01-01" },
+  );
+  // 05:35 UTC = 11:05 IST -> a mid-session 5-minute slot
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-01T05:35:00Z")),
+    { kind: "ingest", task: "intraday", reportDate: "2027-01-01" },
+  );
+  // 10:00 UTC = 15:30 IST -> final slot of the session
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-01T10:00:00Z")),
+    { kind: "ingest", task: "intraday", reportDate: "2027-01-01" },
+  );
+  // Outside the session / on weekends there is no intraday sample
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-01T03:40:00Z")), // 09:10 IST
+    null,
+  );
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-01T10:05:00Z")), // 15:35 IST
+    null,
+  );
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T05:35:00Z")), // Saturday
+    null,
+  );
+  assert.equal(isIntradaySlot("09:15"), true);
+  assert.equal(isIntradaySlot("15:30"), true);
+  assert.equal(isIntradaySlot("15:35"), false);
+  assert.equal(isIntradaySlot("09:10"), false);
+});
+
+test("polling cron triggers Saturday weekly ops/report and first-Sunday monthly prune", () => {
+  // 2027-01-02 is a Saturday; 00:30 UTC = 06:00 IST -> weekly maintenance
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T00:30:00Z")),
     { kind: "ingest", task: "weekly", reportDate: "2027-01-02" },
+  );
+  // 03:00 UTC = 08:30 IST -> weekly wrap report (engine keys it to Friday's session)
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T03:00:00Z")),
+    { kind: "report", reportType: "weekly", reportDate: "2027-01-02" },
   );
   // 2027-01-03 is the first Sunday; 03:30 UTC = 09:00 IST -> monthly prune
   assert.deepEqual(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-03T03:30:00Z")),
     { kind: "ingest", task: "prune", reportDate: "2027-01-03" },
   );
+  // Old 10:00 Saturday maintenance slot is no longer scheduled
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T04:30:00Z")),
+    null,
+  );
   // Second Sunday (10 Jan 2027) is not a prune day
   assert.equal(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-10T03:30:00Z")),
     null,
   );
-  // Saturday report and weekday ingestion slots do not fire on weekends
-  assert.equal(
-    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T03:00:00Z")),
-    null,
-  );
+  // Weekday-only report/ingest slots do not fire on Saturday
   assert.equal(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T14:00:00Z")),
     null,
@@ -85,22 +127,24 @@ test("polling cron triggers Saturday weekly ops and first-Sunday monthly prune",
   );
 });
 
-test("polling cron is a no-op at every other quarter-hour tick", () => {
+test("polling cron is a no-op at every other 5-minute tick", () => {
   for (const iso of [
-    "2026-12-31T03:15:00Z", // 08:45 IST
-    "2026-12-31T10:30:00Z", // 16:00 IST
+    "2026-12-31T03:10:00Z", // 08:40 IST
+    "2026-12-31T03:40:00Z", // 09:10 IST (pre-open)
+    "2026-12-31T10:35:00Z", // 16:05 IST
     "2026-12-31T13:15:00Z", // 18:45 IST
-    "2026-12-31T14:35:00Z", // not a quarter-hour tick but still not a slot
-    "2026-12-31T00:30:00Z", // 06:00 IST
+    "2026-12-31T14:35:00Z", // 20:05 IST
+    "2026-12-31T00:30:00Z", // 06:00 IST on a weekday
   ]) {
     assert.equal(resolveScheduledDispatch(POLLING_CRON, Date.parse(iso)), null, iso);
   }
 });
 
-test("direct cron expressions also map (future-proofing three triggers)", () => {
+test("direct cron expressions also map (future-proofing separate triggers)", () => {
   assert.equal(DIRECT_SCHEDULES["0 3 * * 1-5"], "morning");
   assert.equal(DIRECT_SCHEDULES["45 10 * * 1-5"], "prelim");
   assert.equal(DIRECT_SCHEDULES["30 14 * * 1-5"], "final");
+  assert.equal(DIRECT_SCHEDULES["0 3 * * 6"], "weekly");
   assert.deepEqual(
     resolveScheduledDispatch("0 3 * * 1-5", Date.parse("2026-12-31T03:00:00Z")),
     { kind: "report", reportType: "morning", reportDate: "2026-12-31" },
@@ -108,6 +152,10 @@ test("direct cron expressions also map (future-proofing three triggers)", () => 
   assert.deepEqual(
     resolveScheduledDispatch("30 14 * * 1-5", Date.parse("2026-12-31T14:30:00Z")),
     { kind: "report", reportType: "final", reportDate: "2026-12-31" },
+  );
+  assert.deepEqual(
+    resolveScheduledDispatch("0 3 * * 6", Date.parse("2027-01-02T03:00:00Z")),
+    { kind: "report", reportType: "weekly", reportDate: "2027-01-02" },
   );
 });
 
@@ -278,6 +326,31 @@ test("scheduled handler triggers instabox ingestion at the ingestion slots", asy
   }
 });
 
+test("scheduled handler triggers instabox intraday sample at a session slot", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ accepted: true }), { status: 202 });
+  };
+  try {
+    const result = await worker.scheduled(
+      {
+        cron: POLLING_CRON,
+        scheduledTime: Date.parse("2027-01-01T03:45:00Z"), // 09:15 IST
+      },
+      ENV,
+      {},
+    );
+    assert.equal(result.triggered, true);
+    assert.equal(result.task, "intraday");
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(calls[0].init.body), { task: "intraday" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("triggerIngest posts the task and reads the accepted response", async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -382,9 +455,11 @@ test("health endpoint reports ingest and report scheduler configuration", async 
   assert.equal(body.ok, true);
   assert.equal(body.token_configured, true);
   assert.deepEqual(body.ingest, { url_configured: true, token_configured: true });
+  assert.equal(body.schedules_ist.report_weekly, "08:30 Sat");
   assert.equal(body.schedules_ist.ingest_daily, "19:30 Mon-Fri");
   assert.equal(body.schedules_ist.ingest_flows, "19:45 Mon-Fri");
   assert.equal(body.schedules_ist.ingest_desk, "20:15 Mon-Fri");
-  assert.equal(body.schedules_ist.ingest_weekly, "10:00 Sat");
+  assert.equal(body.schedules_ist.ingest_intraday, "09:15-15:30 every 5 min Mon-Fri");
+  assert.equal(body.schedules_ist.ingest_weekly, "06:00 Sat");
   assert.equal(body.schedules_ist.ingest_prune, "09:00 first Sun");
 });
