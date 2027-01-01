@@ -1,34 +1,35 @@
 # AlphaDesk — Deployment & Scheduling Guide
 
-Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **local-only 20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + local backups), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers; **Phase 8** adds **saved screener presets** (web + Postgres only) and the **optional local-Mac intraday breadth job** (`alphadesk intraday-breadth`, §3C); **Phase 9** adds **index valuation history** (`index_valuation_history`, `alphadesk backfill-index-valuations`, optional periodic local refresh, §3D), sector/index detail pages and 7-year P/E bands. Phase 9 and the feature waves are merged to `main` and live on Vercel (pushes to `main` auto-deploy).
+Phase 5 moved AlphaDesk from "runs on the Mac" to a **$0/month hosted setup**; Phase 6 added the **20-year Parquet/DuckDB study layer** whose compact results are persisted to Neon; **Phase 7** adds the personal **Watchlist** and optional **Trading Journal**, **Data Health operations** (Telegram health alerts + scheduled backups on instabox), an **optional single-PIN access gate** (`APP_ACCESS_PIN`) and security headers; **Phase 8** adds **saved screener presets** (web + Postgres only) and the **optional intraday breadth job** (`alphadesk intraday-breadth`, §3C — not scheduled); **Phase 9** adds **index valuation history** (`index_valuation_history`, `alphadesk backfill-index-valuations`, refreshed weekly on instabox, §3D), sector/index detail pages and 7-year P/E bands. Phase 9 and the feature waves are merged to `main` and live on Vercel (pushes to `main` auto-deploy). **Scheduling (2026-12-31):** the Cloudflare Worker runs a daily 15-minute Cron Trigger that dispatches reports, weekday ingestion/desk ops, a Saturday maintenance task and a first-Sunday monthly prune on the instabox box (`box-6bb17e`), so `backup`, `prune-db --vacuum`, the 20Y archive refresh/studies and the weekly valuation refresh are all scheduled (see §3).
 
 | Piece | Where it runs | Free tier | Role |
 |---|---|---|---|
 | Postgres | **Neon** (`dry-surf-96033740`, Postgres 18.7) | 1 GB storage | Single shared database for the engine and the web app |
-| Source + scheduler | **GitHub** (`srinfinityvlogs/AlphaDesk`) + **GitHub Actions** + **Cloudflare Worker** (`alphadesk-report-scheduler`) | GitHub public unlimited; Workers Free 100k req/day | Version control; the Worker's single Cron Trigger dispatches the report workflow at 08:30/16:15/20:00 IST and wakes the instabox ingestion box at 19:30/19:45 IST |
+| Source + scheduler | **GitHub** (`srinfinityvlogs/AlphaDesk`) + **GitHub Actions** + **Cloudflare Worker** (`alphadesk-report-scheduler`) | GitHub public unlimited; Workers Free 100k req/day | Version control; the Worker's single daily Cron Trigger (`*/15 * * * *` UTC) dispatches the report workflow at 08:30/16:15/20:00 IST and wakes the instabox box for weekday ingestion/desk ops (19:30/19:45/20:15 IST), Saturday maintenance (10:00 IST) and first-Sunday prune (09:00 IST) |
 | Web app | **Vercel** (Next.js 15) — Cloudflare Pages optional | Hobby plan | Serves the dashboard, market data studies, reports archive/reader, watchlist/journal, ops panel and JSON APIs; optional PIN gate |
 | Report writer | **`alphadesk generate-report`** in Actions | — | Deterministic Python engine; writes immutable rows to Neon |
-| NSE EOD ingestion | **instabox box `box-6bb17e`** (Cloudflare Worker-woken) | Free box; 20 GB persistent `/data`; auto-pauses after 30 idle min and caps a run at 120–480 min | Linux VM in Frankfurt whose egress reaches NSE API/archives (GitHub-hosted runners get Akamai 403). Runs `alphadesk daily`, `sync-flows` and `alert-health` |
-| Phase 6 archive & studies | **Your Mac** (manual) | — | 130.9 MB ZSTD Parquet archive is local-only; `run-studies` writes compact snapshots to Neon `research_studies` / `theme_baskets` |
-| Phase 7 ops | **instabox** for `alert-health`; **Your Mac** (manual) for `backup` | — | `alert-health` runs after the 19:45 IST flows slot; `backup` (local gzip JSONL archives, last 7 kept) and `prune-db --vacuum` are **not currently scheduled** — run manually |
+| NSE EOD ingestion | **instabox box `box-6bb17e`** (Cloudflare Worker-woken) | Free box; 20 GB persistent `/data`; auto-pauses after 30 idle min and caps a run at 120–480 min | Linux VM in Frankfurt whose egress reaches NSE API/archives (GitHub-hosted runners get Akamai 403). Runs `daily`, `sync-flows` + `alert-health`, the weekday `desk` task (deals, alerts, con-call metadata), the Saturday `weekly` task and the monthly `prune` task |
+| Phase 6 archive & studies | **instabox box** (Saturday `weekly` task; Mac copy kept as a fallback) | — | 130.9 MB ZSTD Parquet archive built on the box at `/data/home/alphadesk/data/parquet`; `backfill-history --refresh` + `run-studies` write compact snapshots to Neon `research_studies` / `theme_baskets` |
+| Phase 7 ops | **instabox box** | — | `alert-health` runs after the 19:45 IST flows slot; `backup` (gzip JSONL archives, last 7 kept) and `prune-db --vacuum` run in the Saturday `weekly` and first-Sunday `prune` tasks |
 
 ```
- instabox box (triggered 19:30 / 19:45 IST)    Cloudflare Worker cron (08:30 / 16:15 / 20:00 IST)
- ──────────────────────────────────────────    ──► GitHub Actions (workflow_dispatch) ──► Vercel (reads Neon)
- alphadesk daily       ──► Neon Postgres ◄────── alphadesk generate-report ──► Neon
- alphadesk sync-flows  ──► (one database)                                      /reports /market-data /watchlist /journal /api/*
- alphadesk alert-health ──► Telegram (new/changed issues only)
- Your Mac (manual): alphadesk backup → data/backups/*.jsonl.gz (local, git-ignored)
- Your Mac (manual): alphadesk backfill-history → local Parquet → run-studies ──► Neon research_studies
+ instabox box (Worker-woken: 19:30 / 19:45 / 20:15 Mon-Fri; Sat 10:00; 1st Sun 09:00 IST)   Cloudflare Worker cron (08:30 / 16:15 / 20:00 IST)
+ ────────────────────────────────────────────────────────────────────────────────────────   ──► GitHub Actions (workflow_dispatch) ──► Vercel (reads Neon)
+ alphadesk daily          ──► Neon Postgres ◄────── alphadesk generate-report ──► Neon
+ alphadesk sync-flows     ──► (one database)                                      /reports /market-data /watchlist /journal /api/*
+ alphadesk alert-health   ──► Telegram (new/changed issues only)
+ alphadesk sync-deals / check-alerts / sync-concalls --no-summaries (20:15 IST)
+ alphadesk backup --keep 7 → box data/backups/*.jsonl.gz; backfill-index-valuations; backfill-history --refresh; run-studies
+ alphadesk prune-db --vacuum (first Sunday 09:00 IST)
 ```
 
 The reports only **read** Neon plus public Yahoo Finance / RSS. They therefore work from GitHub
 Actions without any machine at home. If today's NSE EOD was not ingested yet, the edition honestly
 shows those inputs as `Pending Update` instead of inventing them. NSE EOD, delivery, index snapshot,
-corporate actions, FII/DII + Upstox flows and `alert-health` run on the **instabox** box, woken by
-the Cloudflare Worker (the box auto-pauses when idle; see §3). Phase 6 studies and backups are
-computed **on the Mac** (the Parquet archive and data/backups are not in Git or Actions); the web
-app reads only the persisted Neon snapshots and archive copies stay local.
+corporate actions, FII/DII + Upstox flows, `alert-health`, backups, archive refreshes, studies and
+`prune-db` run on the **instabox** box, woken by the Cloudflare Worker (the box auto-pauses when
+idle; see §3). The archive and backups live on the runner that wrote them (box or Mac) — not in
+Git or Actions; the web app reads only the persisted Neon snapshots.
 
 ---
 
@@ -36,16 +37,16 @@ app reads only the persisted Neon snapshots and archive copies stay local.
 
 | Path | Purpose |
 |---|---|
-| `.github/workflows/reports.yml` | Report generation (`workflow_dispatch` only; native `schedule:` removed because GitHub Actions cron arrived 6–10 h late in Dec 2026). **Only workflow** — Phase 6 archive/studies, backups and optional jobs are local-Mac/manual only |
-| `workers/report-scheduler/` | Cloudflare Worker (`alphadesk-report-scheduler`) — weekday Cron Trigger `*/15 * * * 1-5` (UTC) that dispatches `reports.yml` at 08:30 / 16:15 / 20:00 IST with the explicit edition and IST report date, and calls the instabox ingest trigger at 19:30 / 19:45 IST; unit tests + `wrangler.toml` |
-| `ops/instabox/` | Source for the instabox ingestion trigger: `trigger_server.py` (stdlib HTTP server on 127.0.0.1:8791, bearer-token auth, background task launcher), `run_ingest.sh` (flock + `daily` / `sync-flows` / `alert-health`), and the systemd unit `alphadesk-ingest-trigger.service` (installed on `box-6bb17e` under `/data/home/alphadesk`) |
+| `.github/workflows/reports.yml` | Report generation (`workflow_dispatch` only; native `schedule:` removed because GitHub Actions cron arrived 6–10 h late in Dec 2026). **Only workflow** — ingestion, ops, archive/studies and backups run on the instabox box via the Worker |
+| `workers/report-scheduler/` | Cloudflare Worker (`alphadesk-report-scheduler`) — daily Cron Trigger `*/15 * * * *` (UTC) that dispatches `reports.yml` at 08:30 / 16:15 / 20:00 IST with the explicit edition and IST report date, and calls the instabox trigger at 19:30 (`daily`) / 19:45 (`flows`) / 20:15 (`desk`) Mon–Fri, Sat 10:00 (`weekly`) and first Sunday 09:00 (`prune`) IST; unit tests (17) + `wrangler.toml` |
+| `ops/instabox/` | Source for the instabox ingestion trigger: `trigger_server.py` (stdlib HTTP server on 127.0.0.1:8791, bearer-token auth, background task launcher), `run_ingest.sh` (flock + `daily` / `flows` / `desk` / `weekly` / `prune` / `all`), and the systemd unit `alphadesk-ingest-trigger.service` (installed on `box-6bb17e` under `/data/home/alphadesk`) |
 | `.env.example` | Every environment variable with notes (incl. `APP_ACCESS_PIN` and Telegram health alerts) |
 | `engine/pyproject.toml` | Engine package installed in Actions with `pip install -e ./engine` |
 | `engine/alphadesk/research/` | Phase 6 `study_v1.0` archive builder (`backfill-history`) + DuckDB 2.0.1 study runner (`run-studies`) |
 | `engine/alphadesk/ops/` | Phase 7 `ops_v1.0`: `health.py` (health checks, Telegram digest, alert dedupe, `test-telegram`) and `backup.py` (portable gzip JSONL backup + restore) |
 | `web/` | Next.js 15.5.31 App Router app, deployed as-is on Vercel; `src/middleware.ts` holds the optional PIN gate, `next.config.ts` the security headers |
-| `data/parquet/` | Local 20Y ZSTD Parquet archive (130.9 MB: 33 index histories + 2,659 active stocks + manifest) — git-ignored, **not deployed** |
-| `data/backups/` | Local Phase 7 backup archives (`alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`) — git-ignored, **not deployed**, not in Git |
+| `data/parquet/` | 20Y ZSTD Parquet archive (130.9 MB: 33 index histories + 2,659 active stocks + manifest) — on the instabox box (and a local Mac copy), git-ignored, **not deployed** |
+| `data/backups/` | Phase 7 backup archives (`alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz`) — on the runner that wrote them (instabox box `/data/home/alphadesk/data/backups/` and older Mac archives), git-ignored, **not deployed**, not in Git |
 | `.gitignore` | Excludes `.env`, `.env.local`, `engine/.venv`, `web/node_modules`, `web/.next`, `data/raw`, **`data/parquet`**, **`data/backups`**, logs, `*.db` |
 
 **Never commit** `.env` (root) or `web/.env.local`. Only `.env.example` belongs in Git. Backup archives under `data/backups/` are full logical snapshots (gzip, **not encrypted**) — never commit or share them.
@@ -86,7 +87,7 @@ In the GitHub repo: **Settings → Secrets and variables → Actions**.
 | Secret | `DATABASE_URL` | Yes | Neon connection string (`postgresql://...neondb?sslmode=require`) |
 | Secret | `TELEGRAM_BOT_TOKEN` | No | From `@BotFather` — enables report pushes (and health alerts if you ever run the engine in Actions) |
 | Secret | `TELEGRAM_CHAT_ID` | No | Your chat id (see §6) |
-| Secret | `UPSTOX_ANALYTICS_TOKEN` | No | Optional — `sync-flows` runs locally on the Mac, where the token is already in `.env`; only add to Actions if you ever trigger flows sync from the cloud |
+| Secret | `UPSTOX_ANALYTICS_TOKEN` | No | Optional — `sync-flows` runs on the instabox box, where the token is already in the box `.env` (and the Mac `.env`); not needed in Actions |
 | Variable | `APP_BASE_URL` | No | Public web URL, e.g. `https://alphadesk.vercel.app` (used for Telegram links in reports and health digests) |
 
 `DATABASE_URL` is the same string as in your local root `.env`. The workflow fails fast with a
@@ -108,24 +109,27 @@ The **Cloudflare Worker** holds its own secrets (not GitHub Actions secrets):
 
 Schedule (all weekdays, IST = UTC+5:30) is driven by the **Cloudflare Worker** `workers/report-scheduler`, not by GitHub's native `schedule:` trigger. In December 2026 GitHub's scheduled runs consistently arrived **6–10 hours late** (the 20:00 final landed after midnight and rolled onto the next day's report date), so `reports.yml` is now `workflow_dispatch`-only and the clock lives in the free Worker.
 
-- The Worker has a single Cron Trigger, `*/15 * * * 1-5` (UTC) — Cloudflare Workers Free allows 5 triggers per account and other Workers already use 4. Every tick is a cheap no-op except these five IST slots (IST = UTC+5:30):
+- The Worker has a single Cron Trigger, `*/15 * * * *` (UTC, every day) — Cloudflare Workers Free allows 5 triggers per account and other Workers already use 4. Every tick is a cheap no-op except these IST slots (IST = UTC+5:30):
 
 | Slot | IST | UTC tick | Action |
 |---|---|---|---|
-| Morning report | 08:30 | 03:00 | `workflow_dispatch` `reports.yml` → `report_type=morning`, IST `report_date` |
-| Preliminary report | 16:15 | 10:45 | `workflow_dispatch` `reports.yml` → `report_type=prelim`, IST `report_date` |
-| **Daily ingestion** | **19:30** | **14:00** | **POST instabox `/run` `{task:"daily"}`** → `alphadesk daily --days 7` |
-| **Flows ingestion** | **19:45** | **14:15** | **POST instabox `/run` `{task:"flows"}`** → `alphadesk sync-flows` then `alert-health` |
-| Final report | 20:00 | 14:30 | `workflow_dispatch` `reports.yml` → `report_type=final`, IST `report_date` |
+| Morning report | 08:30 Mon–Fri | 03:00 | `workflow_dispatch` `reports.yml` → `report_type=morning`, IST `report_date` |
+| Preliminary report | 16:15 Mon–Fri | 10:45 | `workflow_dispatch` `reports.yml` → `report_type=prelim`, IST `report_date` |
+| **Daily ingestion** | **19:30 Mon–Fri** | **14:00** | **POST instabox `/run` `{task:"daily"}`** → `alphadesk daily --days 7` |
+| **Flows ingestion** | **19:45 Mon–Fri** | **14:15** | **POST instabox `/run` `{task:"flows"}`** → `alphadesk sync-flows` then `alert-health` |
+| Final report | 20:00 Mon–Fri | 14:30 | `workflow_dispatch` `reports.yml` → `report_type=final`, IST `report_date` |
+| **Desk ops** | **20:15 Mon–Fri** | **14:45** | **POST instabox `/run` `{task:"desk"}`** → `sync-deals --days 7`, `check-alerts`, `sync-concalls --days 45 --no-summaries` |
+| **Weekly maintenance** | **10:00 Sat** | **04:30** | **POST instabox `/run` `{task:"weekly"}`** → `backup --keep 7`, `backfill-index-valuations --years 7`, `backfill-history --refresh`, `run-studies` |
+| **Monthly prune** | **09:00 first Sun** | **03:30** | **POST instabox `/run` `{task:"prune"}`** → `prune-db --vacuum` |
 
 - Reports: the IST date is computed from `event.scheduledTime`, so even a late invocation cannot roll the report onto the next day; GitHub starts the run within about a minute. The workflow validates `report_date` (real calendar date) and always calls `generate-report --type … --date …`. By default every new revision with `send_telegram` enabled sends a Telegram summary only if both Telegram secrets are configured.
-- Ingestion: the Worker's POST wakes the idle-paused instabox box through its public port (instabox holds the request until the box resumes, typically ~1 s; if resume is still running it returns 503 and the Worker retries up to 3 times). The trigger returns 202 immediately and the engine runs in the background (see §3). If the box is manually paused/stopped or a wake cooldown is active, the Worker logs an error in its cron invocation; the next day's tick tries again.
+- Ingestion/ops: the Worker's POST wakes the idle-paused instabox box through its public port (instabox holds the request until the box resumes, typically ~1 s; if resume is still running it returns 503 and the Worker retries up to 3 times). The trigger returns 202 immediately and the engine runs in the background with `flock` (see §3). If the box is manually paused/stopped or a wake cooldown is active, the Worker logs an error in its cron invocation; the next tick/day tries again.
 - The engine checks `market_calendar` (seeded 2025–2027 from official NSE circulars; 2027 per NSE/CMTR/78111 — 1 Jan 2027 is a normal trading day, 9 weekday holidays + 29 Oct Muhurat); weekends and NSE holidays are skipped cleanly (no empty rows), including the instabox `daily` trigger via `is_nse_holiday_or_weekend`. Weekly wrap remains a manual local command (`alphadesk generate-report --type weekly`; `workflow_dispatch` offers `auto`/`morning`/`prelim`/`final`).
 
 Worker operations (from `workers/report-scheduler/`):
 
 ```bash
-node --test                                                         # 16 unit tests (slot mapping, expiry/report dispatch, ingest trigger, retries, health)
+node --test                                                         # 17 unit tests (slot mapping, report dispatch, ingest trigger, weekly/prune rules, retries, health)
 npx wrangler@latest deploy                                          # deploy code / cron / var changes
 gh auth token | npx wrangler@latest secret put GITHUB_TOKEN         # rotate the GitHub token (needs repo + workflow scopes)
 tr -d '\n' < token-file | npx wrangler@latest secret put INGEST_TOKEN  # rotate the instabox trigger token (match the box env)
@@ -211,40 +215,46 @@ With `APP_ACCESS_PIN` unset, local `http://localhost:3100` is open and `/login` 
 
 ---
 
-## 3. NSE ingestion on instabox (Worker-woken) & local Mac manual jobs
+## 3. NSE ingestion and scheduled ops on instabox (Worker-woken)
 
 NSE's Akamai edge returns 403 to GitHub-hosted runners and many cloud IPs, so NSE EOD cannot run
-in GitHub Actions. Scheduled ingestion therefore runs on the **instabox** Linux VM `box-6bb17e`
-(Frankfurt; 4 vCPU / 8 GiB; 20 GB persistent `/data`, free box), whose egress reaches NSE
-`www.nseindia.com/api`, `nsearchives.nseindia.com`, NSDL and Upstox. GitHub Actions still runs the
-three report editions; reports read Neon only and honestly show `Pending Update` if ingestion has
-not run yet.
+in GitHub Actions. Scheduled ingestion and ops therefore run on the **instabox** Linux VM
+`box-6bb17e` (Frankfurt; 4 vCPU / 8 GiB; 20 GB persistent `/data`, free box), whose egress reaches
+NSE `www.nseindia.com/api`, `nsearchives.nseindia.com`, NSDL, Upstox and Yahoo Finance. GitHub
+Actions still runs the three report editions; reports read Neon only and honestly show
+`Pending Update` if ingestion has not run yet.
 
 **Why the Worker wakes it:** a free instabox box **pauses itself after 30 idle minutes**, and each
 run is capped at 120 minutes (growing with use to 480). A normal cron inside the box would not fire
 while it is paused. The Cloudflare Worker therefore POSTs to the box's published public port at
-**19:30 IST** (`task=daily`) and **19:45 IST** (`task=flows`) on weekdays. A port request wakes an
-idle-paused box and is held while it resumes (503 if still waking; the Worker retries). The box
-idles back to sleep after the run, which also resets the runtime cap.
+**19:30 IST** (`task=daily`), **19:45 IST** (`task=flows`) and **20:15 IST** (`task=desk`) Mon–Fri,
+**Saturday 10:00 IST** (`task=weekly`) and the **first Sunday 09:00 IST** (`task=prune`). A port
+request wakes an idle-paused box and is held while it resumes (503 if still waking; the Worker
+retries). The box idles back to sleep after the run, which also resets the runtime cap.
 
 ### Box layout (`box-6bb17e`)
 
 | Path on the box | Purpose |
 |---|---|
 | `/data/home/alphadesk/engine/` | Engine source pushed from this repo (git-ignored files such as `.venv` and `data/raw` stay on the box), editable install in `.venv` (Python 3.13.5) |
-| `/data/home/alphadesk/.env` (chmod 600) | Only the vars ingestion needs: `DATABASE_URL`, `UPSTOX_ANALYTICS_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `APP_BASE_URL`, `ALPHADESK_WEB_URL`, `REVALIDATE_SECRET`. **No LLM keys** (the box does not run con-calls) |
-| `/data/home/alphadesk/run_ingest.sh` | Task runner with `flock`: `daily` → `alphadesk daily --days 7`; `flows` → `alphadesk sync-flows` then `alphadesk alert-health`; `all` → everything |
-| `/data/home/alphadesk/trigger_server.py` | Stdlib HTTP server on `127.0.0.1:8791`; `POST /run` requires `Authorization: Bearer <ALPHADESK_INGEST_TOKEN>` and `{"task":"daily"|"flows"|"all"}`, returns 202, runs the script in the background |
+| `/data/home/alphadesk/.env` (chmod 600) | Only the vars ingestion/ops need: `DATABASE_URL`, `UPSTOX_ANALYTICS_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `APP_BASE_URL`, `ALPHADESK_WEB_URL`, `REVALIDATE_SECRET`. **No LLM keys** (the box runs `sync-concalls --no-summaries` metadata only; LLM summaries stay on the Mac) |
+| `/data/home/alphadesk/run_ingest.sh` | Task runner with `flock`: `daily` → `alphadesk daily --days 7`; `flows` → `sync-flows` then `alert-health`; `desk` → `sync-deals --days 7`, `check-alerts`, `sync-concalls --days 45 --no-summaries`; `weekly` → `backup --keep 7`, `backfill-index-valuations --years 7`, `backfill-history --refresh`, `run-studies`; `prune` → `prune-db --vacuum`; `all` → manual catch-up (`daily` + `flows`) |
+| `/data/home/alphadesk/trigger_server.py` | Stdlib HTTP server on `127.0.0.1:8791`; `POST /run` requires `Authorization: Bearer <ALPHADESK_INGEST_TOKEN>` and `{"task":"daily"\|"flows"\|"desk"\|"weekly"\|"prune"\|"all"}`, returns 202, runs the script in the background |
 | `/data/home/alphadesk/ingest-trigger.env` (chmod 600) | `ALPHADESK_INGEST_TOKEN=...` (same value as the Worker secret `INGEST_TOKEN`) |
 | `/data/home/alphadesk/logs/ingest-YYYY-MM-DD.log` | Dated ingestion log (60 days kept); `trigger.log` records accepted/401 requests |
 | `/etc/systemd/system/alphadesk-ingest-trigger.service` | Enabled systemd unit; starts the trigger server on boot and restarts on failure |
 | Published port | `https://8791-agq6lz22mhvmamgd4tfvtvmoce.instabox.tech` → box port 8791 (`instabox port publish box-6bb17e 8791 --name alphadesk-ingest`; URL stays the same until unpublished) |
+| `/data/home/alphadesk/data/parquet/` | Box copy of the Phase 6 20Y Parquet archive, rebuilt by the Saturday `weekly` task |
+| `/data/home/alphadesk/data/backups/` | Box Phase 7 backup archives (`backup --keep 7`, written by the Saturday `weekly` task; git-ignored, never uploaded) |
 
 Source of the three box files is in the repo at `ops/instabox/` (`trigger_server.py`,
 `run_ingest.sh`, `alphadesk-ingest-trigger.service`). The box was set up on 2026-12-31; the service
 is active, the port is public with bearer-token protection (unauthenticated requests get 401), and
-both trigger tasks were tested end-to-end (`daily` returned ALREADY_PRESENT for the caught-up
-sessions; `flows` refreshed FII/DII + Upstox flows and ran `alert-health`).
+the `daily`, `flows` and `desk` tasks were tested end-to-end (`daily` returned ALREADY_PRESENT for
+the caught-up sessions; `flows` refreshed FII/DII + Upstox flows and ran `alert-health`; `desk`
+synced bulk/block deals, ran `check-alerts` and `sync-concalls --no-summaries`). The `weekly` and
+`prune` tasks are scheduled for the first time on Sat 2 Jan 2027 10:00 IST and Sun 3 Jan 2027
+09:00 IST respectively.
 
 Scheduled flow:
 
@@ -253,23 +263,28 @@ Scheduled flow:
 | 08:30 / 16:15 / 20:00 | Mon–Fri | Cloudflare Worker → GitHub Actions | `generate-report --type morning\|prelim\|final --date <IST date>` | Reports archive + Telegram push (`reports.yml`) |
 | 19:30 | Mon–Fri | Cloudflare Worker → instabox | `alphadesk daily --days 7` | NSE EOD + delivery + corporate actions + index snapshot + incremental recompute (`ind_v1.1`, breadth, sectors, fundamentals). Holiday-gated; 7-day catch-up lookback |
 | 19:45 | Mon–Fri | Cloudflare Worker → instabox | `alphadesk sync-flows`, then `alphadesk alert-health` | NSE FII/DII latest session + Upstox `NSE_CASH` + NSDL FPI fortnight + `flow_v1.0`; then `ops_v1.0` health check → Telegram **only when issues are new/changed** (see §3B) |
+| 20:15 | Mon–Fri | Cloudflare Worker → instabox | `alphadesk sync-deals --days 7`, `check-alerts`, `sync-concalls --days 45 --no-summaries` | Bulk/block deals + threshold alerts + con-call announcements/metadata (no LLM summaries; box has no LLM key) |
+| 10:00 | Sat | Cloudflare Worker → instabox | `alphadesk backup --keep 7`; `backfill-index-valuations --years 7`; `backfill-history --refresh`; `run-studies` | Weekly maintenance: backup archive on box (`/data/home/alphadesk/data/backups/`), 7Y valuation refresh, 20Y archive rebuild + study snapshots. Each step runs even if an earlier one fails; log shows all exit codes |
+| 09:00 | First Sun | Cloudflare Worker → instabox | `alphadesk prune-db --vacuum` | Monthly retention + VACUUM on the 7 large tables |
 
 **Current local Mac state (2026-12-31):** `crontab -l` has **no active AlphaDesk entries** (only
 header comments remain after `crontab -l | grep -v 'alphadesk' | crontab -`) and no AlphaDesk
 `launchd` job is loaded. The earlier failure — `data/*_cron.log` showing `/bin/sh:
 .venv/bin/alphadesk: Operation not permitted` because macOS privacy protection blocked cron access
-under `Desktop` — is therefore historical. The Mac no longer runs anything automatically; the
-following are **manual only** for now:
+under `Desktop` — is therefore historical. Everything scheduled now runs on the box; these remain
+**manual on the Mac**:
 
-- **Weekly backup** (`alphadesk backup` → `data/backups/*.jsonl.gz`, last 7 kept) — not scheduled.
-  Run it manually or add a Saturday cron/box task; `alert-health` will warn once the latest backup
-  is older than 8 days.
-- **Monthly Neon maintenance** (`alphadesk prune-db --vacuum`, 1st 09:00 IST) — not scheduled.
-  Run `--dry-run` then the real command manually, or extend the Worker/box schedule later.
-- **Phase 6 archive refresh** (`backfill-history` && `run-studies`, Saturday) — not scheduled.
-- **Optional Phase 8 intraday breadth** and **Phase 9 valuation refresh** — not scheduled (see §3C/§3D).
-- **Con-calls sync** (`sync-concalls` / `summarize-concalls`) — manual local command; it needs the
-  LLM keys that live only in the Mac's root `.env`.
+- **Con-call LLM summaries** (`alphadesk summarize-concalls --limit 40`): the box has no LLM keys
+  and its `desk` task syncs con-call announcements/metadata only (`--no-summaries`). Run
+  `summarize-concalls` locally after new transcripts appear (or copy `GEMINI_API_KEY` + `LLM_MODEL`
+  to the box `.env` and add `summarize-concalls` to the box task — ask first).
+- **Intraday breadth** (`alphadesk intraday-breadth`, every 5 min 09:15–15:30 IST): needs a runner
+  that stays awake through the session; the free instabox box idle-pauses after 30 min and caps runs
+  at 120 min, so it is **not scheduled** (see §3C).
+- **Shareholding sync** (`alphadesk sync-shareholding`), **manual CSV/XLSX imports** (quarterly
+  results, AMFI caps, FPI sector fallback) and the **weekly report edition**
+  (`alphadesk generate-report --type weekly`) remain manual.
+- **Ad-hoc FPI sector backfills** (`backfill-fpi-sectors`) remain manual.
 
 Useful box commands:
 
@@ -278,6 +293,7 @@ instabox get box-6bb17e                                    # state, maxRunMinute
 instabox port ls box-6bb17e                                # published URL (public)
 instabox exec box-6bb17e -- systemctl status alphadesk-ingest-trigger --no-pager
 instabox exec box-6bb17e -- bash -lc 'tail -n 60 /data/home/alphadesk/logs/ingest-$(TZ=Asia/Kolkata date +%F).log'
+instabox exec box-6bb17e -- ls -lh /data/home/alphadesk/data/backups/
 instabox exec box-6bb17e -- bash /data/home/alphadesk/run_ingest.sh all   # manual run (flock; logs to file)
 # After pulling engine changes, sync the engine source to the box (trailing slash = contents into that dir):
 instabox push box-6bb17e ./engine/ /data/home/alphadesk/engine
@@ -289,26 +305,27 @@ box-6bb17e` (cold boot from disk; systemd restarts the trigger server). A box th
 (idle or max-run cooldown) wakes on the Worker's request; max-run pauses have a 5–20 minute
 cooldown (longer if repeated back-to-back). If `box-6bb17e` is ever deleted, recreate it with the
 `agent-browser` template, push `ops/instabox/` + `./engine/`, recreate `.env` and the token, install
-the systemd unit, and publish port 8791.
+the systemd unit, and publish port 8791. The 20Y archive and backup history are on the box's
+persistent `/data`; copy them off-box if the box is ever torn down.
 
 **Fallback / manual local Mac cron (NOT installed — only if you re-enable Mac runs):**
 
 ```cron
 # crontab -e   (macOS timezone must be Asia/Kolkata — check: date; System Settings → General → Date & Time)
 # Grant Full Disk Access to /usr/sbin/cron first, or keep the project off Desktop.
-# --- AlphaDesk local runs (NOT installed; instabox now handles weekday ingestion) ---
+# --- AlphaDesk local runs (NOT installed; instabox handles scheduled ingestion/ops) ---
 30 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk daily >> ../data/daily_cron.log 2>&1
 45 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk sync-flows >> ../data/flows_cron.log 2>&1
 50 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk alert-health >> ../data/health_cron.log 2>&1
 55 19 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk check-alerts >> ../data/alerts_cron.log 2>&1
 
-# --- weekly backup (Saturday 10:00 IST; manual only right now) ---
+# --- weekly backup (Saturday 10:00 IST; now scheduled on instabox `weekly` task) ---
 0 10 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backup >> ../data/backup_cron.log 2>&1
 
-# --- monthly Neon maintenance (1st 09:00 IST; manual only right now) ---
+# --- monthly Neon maintenance (1st 09:00 IST; now scheduled on instabox `prune` task) ---
 0 9 1 * * cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk prune-db --vacuum >> ../data/prune_cron.log 2>&1
 
-# --- optional Phase 6 weekly refresh (Saturday 11:00 IST; can take a while) ---
+# --- optional Phase 6 weekly refresh (Saturday 11:00 IST; now in instabox `weekly` task) ---
 0 11 * * 6 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk backfill-history >> ../data/history_cron.log 2>&1 && .venv/bin/alphadesk run-studies >> ../data/studies_cron.log 2>&1
 
 # --- optional Phase 8 intraday breadth (every 5 min, Mon-Fri 09:15-15:30 IST; see §3C) ---
@@ -320,15 +337,20 @@ the systemd unit, and publish port 8791.
 
 Notes:
 
-- Do **not** install the daily/sync-flows/alert-health Mac lines while the instabox box is running
-  them — both would write the same rows and duplicate health checks. Pick one runner.
+- Do **not** install the daily/sync-flows/alert-health/desk/weekly/prune Mac lines while the
+  instabox box is running them — both would write the same rows and duplicate health checks. Pick
+  one runner.
 - `daily` defers today's session until after the NSE publish window and catches up missed evenings
-  with its 7-day lookback. `alphadesk backup` writes `data/backups/` (local, git-ignored) and
-  `prune-db --vacuum` runs retention + VACUUM on the 7 large tables.
-- Local Mac manual commands: `cd engine && .venv/bin/alphadesk backup`, `.venv/bin/alphadesk
-  prune-db --vacuum`, `.venv/bin/alphadesk alert-health --dry-run`, `.venv/bin/alphadesk daily`.
-- The Cloudflare Worker already dispatches the final report at 20:00 IST; ingestion at 19:30/19:45
-  usually finishes within a few minutes, before the final is generated.
+  with its 7-day lookback. `alphadesk backup` writes `data/backups/` on the runner (box:
+  `/data/home/alphadesk/data/backups/`, git-ignored) and `prune-db --vacuum` runs retention + VACUUM
+  on the 7 large tables.
+- Local Mac manual commands: `cd engine && .venv/bin/alphadesk summarize-concalls --limit 40`,
+  `.venv/bin/alphadesk backup`, `.venv/bin/alphadesk alert-health --dry-run`. To test the box
+  tasks manually use the authenticated `/run` endpoint or `instabox exec … run_ingest.sh <task>`
+  (flock protects against overlap).
+- The Cloudflare Worker dispatches the final report at 20:00 IST; ingestion at 19:30 / 19:45 usually
+  finishes within a few minutes, before the final is generated. Desk ops at 20:15 runs after the
+  final report is generated and only updates deals/alerts/con-call metadata.
 
 ### Con-calls sync & optional LLM summaries
 
@@ -338,15 +360,24 @@ investor presentations and recordings into one `concalls` row per call. With no
 LLM key it stores deterministic extractive keyword quotes (`method: "extractive"`).
 Transcript PDFs are cached under `data/raw/concalls/`.
 
+**Scheduling:** the box `desk` task runs `sync-concalls --days 45 --no-summaries` every weekday at
+**20:15 IST**, so new calls, transcripts, presentations and recordings are discovered automatically
+(metadata/links only; no PDF summarisation on the box). `summarize-concalls` stays a **local Mac
+manual command** because the LLM keys live only in the Mac's root `.env`. As of 2026-12-31 all 295
+stored transcripts already have LLM summaries (0 pending); run `summarize-concalls --limit 40`
+locally after new transcripts appear, or copy the Gemini key/model to the box `.env` and add
+`summarize-concalls` to the box task (ask before copying keys).
+
 To enable AI summaries, add an OpenAI-compatible key + model to root `.env`
 (free-tier examples in `.env.example`): `GEMINI_API_KEY` + `LLM_MODEL`, or
 `GROQ_API_KEY` + `LLM_MODEL`, or `OPENROUTER_API_KEY` + `LLM_MODEL`; generic /
 custom endpoint: `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL`. If you store
 more than one provider key, set `LLM_PROVIDER=gemini|groq|openrouter|openai`
 to choose which one is used. These keys are engine-only, read from the local
-root `.env` by the Mac cron/manual commands: **Vercel does not need them**
-(the web app only displays summaries already stored in Neon) and GitHub
-Actions does not run `sync-concalls`/`summarize-concalls`. Transcript text is
+root `.env` by the Mac manual commands: **Vercel does not need them**
+(the web app only displays summaries already stored in Neon), GitHub
+Actions does not run `sync-concalls`/`summarize-concalls`, and the box `.env`
+holds no LLM keys (its `desk` task uses `--no-summaries`). Transcript text is
 then sent to the active provider's API. If the call fails (HTTP error, invalid
 JSON) the engine falls back to the extractive summary; an existing extractive
 summary is only replaced when an LLM result succeeds. The web labels the two as
@@ -375,33 +406,20 @@ sections with key points; a summary with `sections` or `key_quotes` counts as
 present and is not re-generated unless it is still extractive with an LLM key
 configured.
 
-> ### ⚠️ Remove these cron entries when local Mac runs are no longer needed
+> ### ⚠️ If you install any fallback/optional Mac cron lines
 >
-> These entries keep running every weekday/weekend for as long as they are in your crontab — writing to Neon, sending Telegram messages and creating backup archives on the Mac. **When you no longer need local-Mac runs** (for example you move ingestion to another machine, pause the project, or stop paying attention to it), remove them:
->
-> ```bash
-> crontab -e        # delete the AlphaDesk lines (or run: crontab -l | grep -v 'alphadesk' | crontab -)
-> crontab -l        # confirm no alphadesk lines remain
-> ```
->
-> If you also loaded the Phase 1 `launchd` job, unload and delete it:
->
-> ```bash
-> launchctl bootout gui/$(id -u)/com.alphadesk.eod 2>/dev/null || launchctl unload ~/Library/LaunchAgents/com.alphadesk.eod.plist
-> rm -f ~/Library/LaunchAgents/com.alphadesk.eod.plist
-> ```
->
-> Nothing else in AlphaDesk depends on the Mac once these are removed: GitHub Actions keeps running the three report editions, the Vercel site keeps serving whatever is already in Neon, and only the NSE EOD/flows refresh, NSE-dependent studies, health alerts, any optional intraday breadth samples and any optional index-valuation archive refresh stop. (GitHub Actions is scheduled in `.github/workflows/reports.yml` and is *not* run from the Mac.) **If you added the optional Phase 8 intraday line (§3C), remove it here too.**
+> The local Mac crontab was cleared on 2026-12-31 (`crontab -l` shows comments only) and no AlphaDesk `launchd` job is loaded. If you ever install the fallback lines above or the optional intraday line (§3C), remember they keep running until removed (`crontab -e`, or `crontab -l | grep -v 'alphadesk' | crontab -`). Everything scheduled in §3 (reports, ingestion, desk ops, weekly backup/valuations/archive/studies, monthly prune) runs on GitHub Actions + instabox without the Mac.
 
 ---
 
-## 3A. Phase 6 on the Mac: 20-year archive & study runner (not in GitHub Actions)
+## 3A. Phase 6 20-year archive & study runner (instabox weekly; not in GitHub Actions)
 
 The Phase 6 ZSTD Parquet archive (`data/parquet/`, **130.9 MB**, git-ignored) and the DuckDB 2.0.1
-study runner live only on this Mac. Neon/Vercel read the compact `research_studies` snapshots
-(18 rows: 1 Multibaggers, 1 Comebacks, 10 Data Points, 6 Themes) and `theme_baskets` (6 presets).
+study runner run on the **instabox box** in the Saturday `weekly` task (plus a local Mac copy from
+the 2026-12-27 build). Neon/Vercel read the compact `research_studies` snapshots (18 rows:
+1 Multibaggers, 1 Comebacks, 10 Data Points, 6 Themes) and `theme_baskets` (6 presets).
 
-**One-time archive build (already done 2026-12-27):**
+**Archive build (first built on the Mac 2026-12-27; box rebuilds `--refresh` every Saturday):**
 
 ```bash
 cd "/Users/travelandfood/Desktop/Alpha Project/engine"
@@ -431,24 +449,29 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
   `POST /api/research/themes` and honestly show **Pending Update** until this command runs; deleting
   a custom theme removes its snapshot on the next run (or immediately via `DELETE /api/research/themes/[slug]`).
 - A failed run marks `research_studies` **Update Failed** without erasing existing snapshots.
-- There is **no Phase 6 GitHub Actions workflow** (the archive is local-only). To refresh the
-  studies you must run these commands on the Mac; if you want a cadence, add the optional Saturday
-  cron line from §3 (and remove it with the other lines when local runs are no longer needed).
-  (`backfill-history` can take a while when fetching new sessions for 2,659 symbols.)
+- There is **no Phase 6 GitHub Actions workflow**. The box `weekly` task (Sat 10:00 IST) runs
+  `backfill-history --refresh` then `run-studies`, so the archive and study snapshots refresh
+  without the Mac being awake; the box has `duckdb 2.0.1` and `pyarrow` installed and reaches both
+  Yahoo Finance and Nifty Indices. Custom themes saved from the web UI are still computed on the
+  next weekly run (`run-studies`); run `run-studies --skip-multibaggers --skip-comebacks
+  --skip-data-points` locally if you want them immediately.
 - **Vercel/Neon do not need DuckDB, pyarrow or the Parquet files** — the Next.js app only reads the
-  JSON snapshots in Postgres. `.venv` on the Mac already has `duckdb 2.0.1` and `pyarrow`.
+  JSON snapshots in Postgres.
 
 ---
 
-## 3B. Phase 7 ops: Telegram health alerts (instabox) & backups (manual, Mac)
+## 3B. Phase 7 ops: Telegram health alerts & backups (both on instabox)
 
 `alphadesk alert-health` runs automatically on **instabox** after the 19:45 IST `sync-flows` task
 (`task=flows`) and uses the Telegram values copied into the box's `/data/home/alphadesk/.env`.
-`alphadesk backup` remains a **local-Mac manual** command (`data/backups/` is local-only and
-currently **not scheduled** — run it manually or add a Saturday cron after granting Full Disk
-Access; `/data-health` shows a backup-age warning once the latest backup is over 8 days old).
-State is stored in Neon under `dataset_freshness` keys **`ops_health`** and **`ops_backups`**
-(source `522 ALPHADESK_OPS`), and the `/data-health` **Operations** panel reads those two rows.
+`alphadesk backup --keep 7` is now scheduled on **instabox** in the Saturday `weekly` task
+(10:00 IST): it writes `alphadesk-backup-YYYYMMDD-HHMMSS.jsonl.gz` to
+`/data/home/alphadesk/data/backups/` on the box (git-ignored, never uploaded), keeps the newest 7
+archives, and updates `ops_backups`. The older Mac archives remain in `data/backups/` on the Mac.
+`/data-health` shows a backup-age warning once the latest backup is over 8 days old; a manual
+backup run was verified on 2026-12-31 (64.26 MB, 1,460,739 rows, 34 tables). State is stored in
+Neon under `dataset_freshness` keys **`ops_health`** and **`ops_backups`** (source
+`522 ALPHADESK_OPS`), and the `/data-health` **Operations** panel reads those two rows.
 
 ### Health alerts — `alphadesk alert-health`
 
@@ -498,7 +521,7 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 - **Retention:** keeps the newest `backup_keep` (7) archives in `data/backups/` and deletes older `alphadesk-backup-*.jsonl.gz` files it manages (only in the chosen `--out` directory).
 - **State:** logs a `backup` row in `ingestion_runs` and updates `ops_backups` freshness (`Current` on success; `Update Failed` on failure) with file name, size, total rows, table count, per-table row counts, SHA-256 and the restore command.
 - **Restore:** validates the header, opens one transaction, and inserts rows with `ON CONFLICT DO NOTHING` (additive) or, with `--replace`, deletes rows from the archive's tables in child-first order first — then resets sequences. `--yes` is required to actually write (it refuses to run without it); without `--replace` it merges into existing data. **Restore has been exercised on SQLite in the test suite only — never run it against live Neon.** To restore a real loss, prefer creating a fresh Neon branch/database, restoring there, and repointing `DATABASE_URL`.
-- **Local-only and unencrypted:** archives stay on the Mac under `data/backups/` (git-ignored), no off-site sync (`remote_sync: off` in `ops_backups`). Copy them to your own encrypted storage if the Mac's disk alone is not enough; treat the file as sensitive — it contains the full database (prices, reports, your journal notes). A backup with a lost or stale state is a warning, not an error: run `alphadesk backup` manually. **Not currently scheduled** — the local crontab was cleared on 2026-12-31 when ingestion moved to instabox; schedule it again or run it manually.
+- **Runner-local and unencrypted:** archives stay on the runner that wrote them under `data/backups/` (instabox: `/data/home/alphadesk/data/backups/`; older Mac archives: `data/backups/`), git-ignored, no off-site sync (`remote_sync: off` in `ops_backups`). Copy them to your own encrypted storage if the box disk alone is not enough (the free box persists `/data` but is not a backup service); treat the file as sensitive — it contains the full database (prices, reports, your journal notes). A backup with a lost or stale state is a warning, not an error: the box `weekly` task retries every Saturday, or run `alphadesk backup` manually on either runner. For the box archive, `instabox exec`/`instabox push` (or restoring from a box shell) is needed to restore; the recorded restore path (`../data/backups/<file>` from `engine/`) resolves correctly on both the Mac and the box.
 
 ---
 
@@ -512,16 +535,18 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 .venv/bin/alphadesk backfill-index-valuations --start 2026-01-01 --end 2026-12-31   # explicit window
 ```
 
-- **Where it can run:** needs an egress that NSE does not block — the Mac or the instabox box (the box already reaches NSE archives; push the engine and run it via `instabox exec` if you prefer). Not scheduled by default.
-- **Optional weekly cron (not installed):** `30 10 * * 6 … alphadesk backfill-index-valuations --years 7 >> ../data/index_val_cron.log 2>&1` — extends the archive by the latest week. The local crontab is currently empty of AlphaDesk entries (see §3).
+- **Where it runs:** on the **instabox box** in the Saturday `weekly` task (10:00 IST) — `backfill-index-valuations --years 7` runs after the backup and before the 20Y archive rebuild; the box reaches NSE archives and caches the dated weekly CSVs under `data/raw/indices/archive`. It is idempotent and extends the archive by the latest week. It can still be run manually on the Mac if needed.
+- **Weekly schedule:** now handled by the Worker → box `weekly` task (no local cron installed; see §3). The Mac crontab is empty of AlphaDesk entries.
 - **Schema:** `index_valuation_history` was added additively by `alphadesk init-db`; Vercel does **not** run migrations, but the table already exists in Neon. If restoring the local PostgreSQL 17 backup, run `alphadesk init-db` there first.
 - **Limits:** weekly granularity, no data before Jan 2020, bands need ≥104 samples (58 of 169 indices currently show “—”; 23 have no P/E), P/B and dividend-yield history are not stored.
 
 ---
 
-## 3C. Phase 8 intraday breadth on the Mac (optional — not scheduled by default)
+## 3C. Phase 8 intraday breadth (optional — not scheduled; needs an always-on runner)
 
-`alphadesk intraday-breadth` captures one **aggregate** NSE mainboard intraday breadth sample per 5-minute slot (09:15–15:30 IST) from Upstox Market Quote v3 (read-only; needs `UPSTOX_ANALYTICS_TOKEN` in root `.env`, already configured). It stores one row in `intraday_breadth_snapshots` per slot — never per-stock ticks (~18,750 rows/yr ≈ a few MB on the 1 GB Neon tier). The `/breadth` page shows an honest “No intraday samples stored yet” setup panel until the first sample exists; no `intraday_breadth` freshness row is created until the job runs.
+`alphadesk intraday-breadth` captures one **aggregate** NSE mainboard intraday breadth sample per 5-minute slot (09:15–15:30 IST) from Upstox Market Quote v3 (read-only; needs `UPSTOX_ANALYTICS_TOKEN` in root `.env`, already configured in both local `.env` and the box `.env`). It stores one row in `intraday_breadth_snapshots` per slot — never per-stock ticks (~18,750 rows/yr ≈ a few MB on the 1 GB Neon tier). The `/breadth` page shows an honest “No intraday samples stored yet” setup panel until the first sample exists; no `intraday_breadth` freshness row is created until the job runs.
+
+**Why it is not on the box:** the free instabox box idle-pauses after 30 minutes and caps a run at 120 minutes (with a 5–20 minute cooldown after a max-run pause), so it cannot reliably take a sample every 5 minutes through a 6¼-hour session. It stays manual on the Mac (`alphadesk intraday-breadth`) unless you choose an always-on runner or experiment with 5-minute Worker wakes and accept gaps.
 
 ```bash
 cd "/Users/travelandfood/Desktop/Alpha Project/engine"
@@ -533,11 +558,11 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 
 - **Universe:** active NSE mainboard non-ETF/REIT stocks with an ISIN in series `EQ` + `BE` + `BZ` (`NSE_MAIN`, 2,659 live). Quotes are fetched in 6 batches of 500 `NSE_EQ|ISIN` keys and matched strictly by `instrument_token`.
 - **Guards:** non-trading day / before 09:15 / at or after 15:35 without `--force` → clean skip, **no DB writes, no run row, no freshness change**. Missing token → freshness `Unavailable` with note and no run row; fetch error / zero coverage → `FAILED` + `Update Failed`; coverage < 80% → `PARTIAL` sample rejected + `Update Failed`; fewer than 100 ranged stocks → `SKIPPED_WARMUP` with no writes; success → idempotent upsert, `SUCCESS` run under source `777 ALPHADESK_INTRADAY_ENGINE`, freshness `Current`.
-- **Optional cron line (not installed):**
+- **Optional local Mac cron line (not installed):**
   ```cron
   */5 9-15 * * 1-5 cd "/Users/travelandfood/Desktop/Alpha Project/engine" && .venv/bin/alphadesk intraday-breadth >> ../data/intraday_cron.log 2>&1
   ```
-  Add it with `crontab -e` only if you want samples during market hours (macOS timezone must be `Asia/Kolkata`). **Remove it with the other cron entries when local runs are no longer needed** — see the reminder in §3.
+  Install only if the Mac is on and you want samples during market hours (macOS timezone must be `Asia/Kolkata`; Full Disk Access may be needed under `Desktop`). It is not scheduled on instabox.
 - **Limits:** 5-minute REST snapshot (not a WebSocket/tick stream; payload can lag); missed slots are absent and never interpolated; no fallback data source; `UPSTOX_MARKET_QUOTES` is class B personal-use only (do not redistribute). Near high/low = top/bottom 20% of each stock's day range (`high > low > 0`). `ops/health.py` is unchanged — once a freshness row exists, its normal status check flags `Unavailable`/`Update Failed`.
 
 ---
@@ -555,7 +580,7 @@ cd "/Users/travelandfood/Desktop/Alpha Project/engine"
 | `APP_BASE_URL` | Optional reports + health alerts | No | Public web URL for links inside Telegram messages |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_USE_TLS` | Optional report email delivery | No | SMTP server for `alphadesk deliver-report --channel email` (PDF attached). Gmail: `smtp.gmail.com:587` + app password |
 | `REPORT_EMAIL_FROM` / `REPORT_EMAIL_TO` | Optional report email delivery | No | Sender/recipient; email is skipped unless host + from + to are all set |
-| `GEMINI_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `LLM_API_KEY` + `LLM_MODEL` | Optional con-call LLM summaries | No | OpenAI-compatible provider key + model. `LLM_API_KEY` uses `LLM_BASE_URL` (default OpenAI); provider keys use that provider's OpenAI-compatible URL. `LLM_PROVIDER=gemini\|groq\|openrouter\|openai` picks the active provider when several keys are present (default order Gemini → Groq → OpenRouter → OpenAI). Unconfigured = deterministic extractive summaries, no external API call. Optional `LLM_BASE_URL`, `LLM_MAX_INPUT_CHARS` (18000), `LLM_TIMEOUT_SECONDS` (90). Engine-only (local `.env`); not needed on Vercel — the web app only reads stored summaries |
+| `GEMINI_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `LLM_API_KEY` + `LLM_MODEL` | Optional con-call LLM summaries | No | OpenAI-compatible provider key + model. `LLM_API_KEY` uses `LLM_BASE_URL` (default OpenAI); provider keys use that provider's OpenAI-compatible URL. `LLM_PROVIDER=gemini\|groq\|openrouter\|openai` picks the active provider when several keys are present (default order Gemini → Groq → OpenRouter → OpenAI). Unconfigured = deterministic extractive summaries, no external API call. Optional `LLM_BASE_URL`, `LLM_MAX_INPUT_CHARS` (18000), `LLM_TIMEOUT_SECONDS` (90). Engine-only (local `.env`; **not copied to the box, Vercel or GitHub Actions** — the web app only reads stored summaries) |
 | `DATA_DIR` | Engine | No | Default `data` (backups go to `<DATA_DIR>/backups/` by default) |
 | `INITIAL_BACKFILL_MONTHS` | Engine | No | Default `18` |
 | **`APP_ACCESS_PIN`** | **Web only** | **No** | **Optional single-PIN access gate. Gate is OFF when unset. Set the same value in Vercel (then redeploy) and optionally `web/.env.local`. Changing it logs everyone out. Keep it long and private — it is the only thing protecting the site if the Vercel URL leaks** |
@@ -709,10 +734,10 @@ curl -s https://<your-app>/api/breadth | head -c 400
 - [ ] **Access gate (if `APP_ACCESS_PIN` set):** logged-out browser is redirected to `/login`; wrong PIN shows “Incorrect PIN.”; correct PIN lands on the page you asked for; API without cookie returns `401`; footer shows **Lock app** and it returns you to `/login`. With `APP_ACCESS_PIN` unset, `/login` says the gate is off and everything is open.
 - [ ] `/flows` cash tab offers the segment selector (`CASH_PROVISIONAL` 1 session vs `NSE_CASH` 30 sessions) and never blends them.
 - [ ] Actions run from §2.3 completes and a new row appears in `/reports`.
-- [ ] Worker `/health` shows `token_configured: true`; on the next weekday the GitHub run created at 08:30 / 16:15 / 20:00 IST carries `report_date` equal to that IST date (no midnight rollover).
+- [ ] Worker `/health` shows `token_configured: true`, `ingest.desk`/`weekly`/`prune` slots; on the next weekday the GitHub run created at 08:30 / 16:15 / 20:00 IST carries `report_date` equal to that IST date (no midnight rollover).
 - [ ] Re-running the same edition returns `NO_CHANGE`.
 - [ ] On a weekday after ~19:00 IST, the 20:00 final is `Final Verified` (if the instabox box ingested EOD and flows at 19:30 / 19:45 IST); otherwise it is `Final Edition — Inputs Pending` with the gaps listed.
-- [ ] Worker scheduled ingest slot: `curl -s https://alphadesk-report-scheduler.srinfinityvlogs.workers.dev/health` shows `ingest.url_configured` and `ingest.token_configured` true and `schedules_ist.ingest_daily` / `ingest_flows`; `GET https://8791-agq6lz22mhvmamgd4tfvtvmoce.instabox.tech/health` returns `ok` (public), and an unauthenticated `POST /run` returns `401`.
+- [ ] Worker scheduled ingest slots: `curl -s https://alphadesk-report-scheduler.srinfinityvlogs.workers.dev/health` shows `ingest.url_configured` and `ingest.token_configured` true and `schedules_ist` entries `ingest_daily` (19:30 Mon-Fri), `ingest_flows` (19:45 Mon-Fri), `ingest_desk` (20:15 Mon-Fri), `ingest_weekly` (10:00 Sat), `ingest_prune` (09:00 first Sun); Worker trigger is `*/15 * * * *`; `GET https://8791-agq6lz22mhvmamgd4tfvtvmoce.instabox.tech/health` returns `ok` (public), and an unauthenticated `POST /run` returns `401`. After the first Saturday, `instabox exec box-6bb17e -- ls -lh /data/home/alphadesk/data/backups/` lists an archive and `/data-health` shows it Current.
 
 ---
 
@@ -725,21 +750,22 @@ curl -s https://<your-app>/api/breadth | head -c 400
 | Web page shows “Database unavailable” | Wrong/missing `DATABASE_URL` in Vercel env vars, or Neon project suspended (it wakes on first query). |
 | Vercel build succeeds, then deploy says “Vulnerable version of Next.js detected” (CVE-2025-66478) | The pinned `next` version is below the patched release. Keep `web/package.json` at `next` ≥ `15.5.31`, run `npm install`, commit both `package.json` and `package-lock.json`, push, and redeploy. (`npm audit` is clean as of Phase 7 after the lockfile regen; do not `npm audit fix --force` — it jumps to Next 16.) |
 | `reports` row missing in Data Health | Run `alphadesk generate-report` once (it seeds `dataset_freshness`); or `alphadesk init-db`. |
-| `/market-data` says the archive is missing / setup needed | Run `cd engine && .venv/bin/alphadesk backfill-history` then `alphadesk run-studies` on the Mac (the Parquet archive is local-only and not deployed). |
+| `/market-data` says the archive is missing / setup needed | The Saturday `weekly` task on instabox builds `/data/home/alphadesk/data/parquet` and runs `run-studies`; check `/data/home/alphadesk/logs/ingest-*.log` on the box. As a fallback run `cd engine && .venv/bin/alphadesk backfill-history` then `alphadesk run-studies` on the Mac (the Parquet archive is not deployed to Vercel). |
 | A custom theme shows **Pending Update** | It is saved in `theme_baskets` but not computed yet — run `alphadesk run-studies --skip-multibaggers --skip-comebacks --skip-data-points` on the Mac. |
 | `research_studies` shows **Update Failed** | Inspect `data/run_studies.log` and the failed `generate_studies` row in `ingestion_runs`; existing snapshots are preserved. Fix the cause and re-run `run-studies`. |
 | **Locked out: every page goes to `/login` and the PIN is rejected** | Check `APP_ACCESS_PIN` in Vercel (and `web/.env.local` locally) for stray spaces/quotes — then **redeploy** after changing a Vercel env var. Clear the site cookie `alphadesk_access` to start fresh. If you forgot the PIN, set a new `APP_ACCESS_PIN` and redeploy (old cookies stop working); to disable the gate entirely, remove the variable and redeploy. |
 | **`/login` says “Access gate is off”** even though you set `APP_ACCESS_PIN` | Vercel env vars apply to new deployments only — trigger a redeploy. Locally, restart `next start`/`next dev` after editing `web/.env.local` (and rebuild if you used `next start`). |
 | **`curl` to an API returns `401 {"error":"AlphaDesk is locked…"}`** | The gate is on. Log in at `/login` in a browser, or unset `APP_ACCESS_PIN` and redeploy if you did not want it. |
 | **`alert-health` sends Telegram every run / sends nothing** | Every *changed* issue list sends once; identical fingerprints are deduped. `--force` re-sends. If nothing arrives, check `.venv/bin/alphadesk test-telegram` output, that both Telegram env vars are in root `.env`, and `ops_health.last_alert_error` on `/data-health`. |
-| **`ops_health` shows WARNING “backup missing/old”** | Run `cd engine && .venv/bin/alphadesk backup`; then `alert-health` sends a recovery message (or wait for the next scheduled run). |
-| **`ops_backups` shows Update Failed** | Inspect the latest `job_name = 'backup'` row in `ingestion_runs` (`error_message`) and ensure `data/backups/` is writable and the disk has > ~100 MB free. |
-| **Backup archive missing / how to restore** | Archives live only on this Mac (`data/backups/`, last 7 kept, unencrypted). Restore with `.venv/bin/alphadesk restore ../data/backups/<file>.jsonl.gz --replace --yes` — prefer restoring into a fresh Neon branch, not over live data. |
+| **`ops_health` shows WARNING “backup missing/old”** | The Saturday `weekly` task on instabox runs `alphadesk backup --keep 7`; check its log/`instabox exec … ls -lh /data/home/alphadesk/data/backups/`. To fix now run `.venv/bin/alphadesk backup` on the Mac or POST `/run` `{"task":"weekly"}` to the box; `alert-health` then sends a recovery message on its next run. |
+| **`ops_backups` shows Update Failed** | Inspect the latest `job_name = 'backup'` row in `ingestion_runs` (`error_message`) and ensure `data/backups/` on the runner (box `/data/home/alphadesk/data/backups/`) is writable and the disk has > ~100 MB free (`df -h /data` on the box). |
+| **Backup archive missing / how to restore** | The latest archives are on the box at `/data/home/alphadesk/data/backups/` (last 7 kept, unencrypted); older archives remain on the Mac at `data/backups/`. From the runner's `engine/` directory restore with `.venv/bin/alphadesk restore ../data/backups/<file>.jsonl.gz --replace --yes` — prefer restoring into a fresh Neon branch, not over live data. Copy the archive off the box first if restoring from the Mac. |
 | **Journal P&L looks wrong** | P&L, return %, R-multiple and win rate are **calculated on read** from your own entry/exit/stop/target and quantity. Open trades use the **latest stored EOD close** (never live) and are labelled unrealized. No brokerage/taxes/slippage are modelled. |
 | **A watchlist symbol shows stale or unpriced** | It has no stored EOD close for the latest session yet (new listing, suspended, or data gap) — it is counted under “Stale / unpriced” and shows “—”, never a guessed price. |
 | `sync-flows` stores tiny Upstox values or `upstox_error` | Upstox returns ₹ crore directly; check the token has not expired and that the collector stores values as received (no `1e7` scaling). The combined `CASH_PROVISIONAL` segment is unaffected. |
 | Telegram not sending report pushes | Both secrets must be set; message goes only when status is `CREATED` (not `NO_CHANGE`); check the action log line `telegram:`. |
-| Report editions late / missing or mis-dated | Native GitHub `schedule:` is intentionally removed (it ran 6–10 h late in Dec 2026). Check the Worker `/health` (`token_configured: true`), its Cron Trigger `*/15 * * * 1-5`, and GitHub Actions runs triggered via `workflow_dispatch` near 08:30/16:15/20:00 IST. If the `GITHUB_TOKEN` secret expired, rotate it with `wrangler secret put`. |
+| Report editions late / missing or mis-dated | Native GitHub `schedule:` is intentionally removed (it ran 6–10 h late in Dec 2026). Check the Worker `/health` (`token_configured: true`), its daily Cron Trigger `*/15 * * * *`, and GitHub Actions runs triggered via `workflow_dispatch` near 08:30/16:15/20:00 IST. If the `GITHUB_TOKEN` secret expired, rotate it with `wrangler secret put`. |
+| Weekly/monthly box task never ran or failed | Check `instabox get box-6bb17e` and `/data/home/alphadesk/logs/ingest-YYYY-MM-DD.log` (the log ends with `failed=<step,...>`); the Worker `/health` should list `ingest_weekly` and `ingest_prune`. The box must not be manually suspended/stopped. Each step in `weekly` runs even if an earlier one fails, so inspect each exit code. |
 | Strict TLS errors locally | The engine uses `certifi` explicitly for RSS/Telegram; if you override `SSL_CERT_FILE` in your shell, unset it. |
 | instabox trigger not running / box asleep | A self-paused free box wakes on the Worker's port request (first request may take a few seconds; 503 while resuming → Worker retries). Check `instabox get box-6bb17e`, `instabox exec box-6bb17e -- systemctl status alphadesk-ingest-trigger --no-pager`, and `/data/home/alphadesk/logs/trigger.log`. If manually paused/stopped, run `instabox resume box-6bb17e` or `instabox start box-6bb17e`. |
 | `crontab` jobs never run (old local-Mac fallback, not installed) | Check `date` shows IST (`Asia/Kolkata`), `crontab -l`, and `data/*_cron.log`. If a log says `/bin/sh: .venv/bin/alphadesk: Operation not permitted`, macOS is blocking cron access to Desktop: grant **Full Disk Access** to `/usr/sbin/cron` (System Settings → Privacy & Security) or move the project off Desktop. |
@@ -758,5 +784,5 @@ curl -s https://<your-app>/api/breadth | head -c 400
 - [ ] **`APP_ACCESS_PIN` is set in Vercel (and redeployed) if the site is reachable by anyone else.** Long random PIN; change it if you suspect it leaked (this also invalidates old cookies). Remember the gate protects the site/API, not the Neon connection string.
 - [ ] Security headers present on the deployed URL (`curl -sI https://<your-app>/ | grep -iE 'content-security-policy|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|strict-transport-security'`; no `x-powered-by`).
 - [ ] `cd web && npm audit` reports 0 vulnerabilities and `npm run build` passes after dependency changes; keep `next` ≥ 15.5.31.
-- [ ] Backup archives treated as sensitive (gzip JSONL of the whole DB, unencrypted) and stored privately; rotate copies off the Mac only to encrypted storage.
+- [ ] Backup archives treated as sensitive (gzip JSONL of the whole DB, unencrypted) and stored privately; copy them off the runner (box `/data/home/alphadesk/data/backups/` or Mac `data/backups/`) only to encrypted storage.
 - [ ] Local Mac crontab has no AlphaDesk lines and no `launchd` job is loaded (cleared 2026-12-31; verify with `crontab -l` and `launchctl list | grep alphadesk`). The instabox trigger token is shared only between the box's `ingest-trigger.env` and the Worker secret `INGEST_TOKEN`; rotate both together if leaked.

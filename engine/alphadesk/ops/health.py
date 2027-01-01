@@ -343,7 +343,7 @@ def evaluate_health(engine: Engine, settings: Settings, *, now: datetime | None 
                 "backup_missing",
                 "warn",
                 "No local backup recorded yet",
-                "Run `alphadesk backup` on the Mac to write a gzipped JSONL archive to data/backups/.",
+                "Run `alphadesk backup` (on the Mac or instabox box) to write a gzipped JSONL archive to data/backups/.",
             )
         elif backup_age_days > float(ops.backup_max_age_days):
             add(
@@ -351,7 +351,7 @@ def evaluate_health(engine: Engine, settings: Settings, *, now: datetime | None 
                 "warn",
                 f"Latest local backup is {backup_age_days:.1f} days old",
                 f"Latest archive ({backup_file or 'unknown'}) is older than the {ops.backup_max_age_days}-day threshold. "
-                "Run `alphadesk backup` on the Mac.",
+                "Run `alphadesk backup` on the Mac or instabox box (or wait for the Saturday weekly task).",
             )
 
         # ---- 7. Personal workspace counts (informational) ------------------------------------
@@ -612,7 +612,7 @@ def run_health_alert(
             "Ops · Health Digest (ops_v1.0)",
             src_id,
             _status_from_severity(report["severity"]),
-            "After the evening sync (optional local cron: alphadesk alert-health)",
+            "After the evening sync (Mon–Fri 19:45 IST on instabox; alert-health)",
             latest_data_date=ts.date(),
             row_count=1,
             warning_count=len(issues),

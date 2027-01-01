@@ -2,9 +2,10 @@
 """Minimal authenticated HTTP trigger for AlphaDesk ingestion on an instabox box.
 
 The Cloudflare Worker (workers/report-scheduler) calls POST /run on this
-service at the IST ingestion slots. Each request starts run_ingest.sh in the
+service at the IST slots (weekday ingestion, weekday desk ops, Saturday
+maintenance, first-Sunday prune). Each request starts run_ingest.sh in the
 background; the script takes a flock so overlapping triggers cannot run two
-ingestions at once. Only stdlib is used.
+jobs at once. Only stdlib is used.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ RUN_SCRIPT = BASE_DIR / "run_ingest.sh"
 LOG_DIR = BASE_DIR / "logs"
 TOKEN = os.environ.get("ALPHADESK_INGEST_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8791"))
-VALID_TASKS = ("daily", "flows", "all")
+VALID_TASKS = ("daily", "flows", "desk", "weekly", "prune", "all")
 IST = timezone(timedelta(hours=5, minutes=30))
 
 

@@ -275,8 +275,9 @@ def backup_database(
         "remote_sync": False,
         "restore_command": f"alphadesk restore data/backups/{filename} --replace --yes",
         "note": (
-            "Portable gzipped JSONL logical backup stored on the local Mac in data/backups/ "
-            "(gitignored, never uploaded). Remote sync is not configured."
+            "Portable gzipped JSONL logical backup stored in data/backups/ on the configured "
+            "runner (local Mac or instabox box; gitignored, never uploaded). Remote sync is "
+            "not configured."
         ),
     }
 
@@ -289,7 +290,7 @@ def backup_database(
             "Ops · Local Backups (ops_v1.0)",
             src_id,
             "Current",
-            "Weekly (optional local cron: alphadesk backup)",
+            "Weekly (Cloudflare Worker → instabox weekly task: alphadesk backup)",
             latest_data_date=ts.date(),
             row_count=total_rows,
             warning_count=0,

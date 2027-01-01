@@ -891,7 +891,7 @@ export default async function DataHealthPage() {
             }
           />
           <StatTile
-            label="Latest local backup"
+            label="Latest backup archive"
             value={
               backupDetails?.latest_backup_at
                 ? backupAgeDays !== null
@@ -936,7 +936,7 @@ export default async function DataHealthPage() {
           <div className="px-5 py-4 lg:border-r lg:border-line">
             <div className="flex flex-wrap items-center gap-2">
               <DatabaseBackup className="h-4 w-4 text-brand" aria-hidden />
-              <h3 className="text-[13px] font-semibold text-ink">Local backup archive</h3>
+              <h3 className="text-[13px] font-semibold text-ink">Backup archive</h3>
               <FreshnessBadge status={opsBackupStatus} />
             </div>
             {!backupDetails || !backupDetails.file ? (
@@ -945,8 +945,9 @@ export default async function DataHealthPage() {
                 <code className="rounded bg-surface-muted px-1 text-[11px]">engine/</code> run{" "}
                 <code className="rounded bg-surface-muted px-1 text-[11px]">.venv/bin/alphadesk backup</code>. The
                 gzipped JSONL archive is written to{" "}
-                <code className="rounded bg-surface-muted px-1 text-[11px]">data/backups/</code> on the Mac (gitignored,
-                never uploaded) and includes every table, including watchlists and journal entries.
+                <code className="rounded bg-surface-muted px-1 text-[11px]">data/backups/</code> on the runner
+                (local Mac or instabox box; gitignored, never uploaded) and includes every table, including
+                watchlists and journal entries.
               </p>
             ) : (
               <>
@@ -981,7 +982,8 @@ export default async function DataHealthPage() {
                   </dd>
                 </dl>
                 <p className="mt-2.5 text-[11px] leading-relaxed text-subtle">
-                  The archive lives only on the Mac. Postgres stores just this metadata row; restoring
+                  The archive lives only on the runner that wrote it (local Mac or instabox box).
+                  Postgres stores just this metadata row; restoring
                   replaces the database contents with the archive (integrity checked against the footer before
                   a single row changes). Treat the archive as private — it contains your journal notes.
                 </p>

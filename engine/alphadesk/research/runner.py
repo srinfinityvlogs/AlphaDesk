@@ -183,7 +183,7 @@ def run_studies(
     """Run the DuckDB studies over the local 20Y archive and persist snapshots."""
     if not archive_ready(settings):
         raise RuntimeError(
-            "20Y Parquet archive not found. Run `alphadesk backfill-history` first (local Mac only)."
+            "20Y Parquet archive not found. Run `alphadesk backfill-history` first (on the Mac or instabox box)."
         )
 
     init_schema(engine)  # ensure research_studies / theme_baskets exist (Phase 6 tables)

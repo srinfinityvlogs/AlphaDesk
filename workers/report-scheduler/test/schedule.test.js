@@ -35,7 +35,7 @@ test("polling cron dispatches the three IST report slots with the IST date", () 
   );
 });
 
-test("polling cron triggers the two IST ingestion slots", () => {
+test("polling cron triggers the three IST weekday ingestion slots", () => {
   // 14:00 UTC = 19:30 IST -> daily ingestion
   assert.deepEqual(
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T14:00:00Z")),
@@ -46,6 +46,43 @@ test("polling cron triggers the two IST ingestion slots", () => {
     resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T14:15:00Z")),
     { kind: "ingest", task: "flows", reportDate: "2026-12-31" },
   );
+  // 14:45 UTC = 20:15 IST -> desk (deals, check-alerts, concalls)
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2026-12-31T14:45:00Z")),
+    { kind: "ingest", task: "desk", reportDate: "2026-12-31" },
+  );
+});
+
+test("polling cron triggers Saturday weekly ops and first-Sunday monthly prune", () => {
+  // 2027-01-02 is a Saturday; 04:30 UTC = 10:00 IST -> weekly maintenance
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T04:30:00Z")),
+    { kind: "ingest", task: "weekly", reportDate: "2027-01-02" },
+  );
+  // 2027-01-03 is the first Sunday; 03:30 UTC = 09:00 IST -> monthly prune
+  assert.deepEqual(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-03T03:30:00Z")),
+    { kind: "ingest", task: "prune", reportDate: "2027-01-03" },
+  );
+  // Second Sunday (10 Jan 2027) is not a prune day
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-10T03:30:00Z")),
+    null,
+  );
+  // Saturday report and weekday ingestion slots do not fire on weekends
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T03:00:00Z")),
+    null,
+  );
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-02T14:00:00Z")),
+    null,
+  );
+  // First Sunday prune only at 09:00 IST
+  assert.equal(
+    resolveScheduledDispatch(POLLING_CRON, Date.parse("2027-01-03T04:30:00Z")),
+    null,
+  );
 });
 
 test("polling cron is a no-op at every other quarter-hour tick", () => {
@@ -53,7 +90,7 @@ test("polling cron is a no-op at every other quarter-hour tick", () => {
     "2026-12-31T03:15:00Z", // 08:45 IST
     "2026-12-31T10:30:00Z", // 16:00 IST
     "2026-12-31T13:15:00Z", // 18:45 IST
-    "2026-12-31T14:45:00Z", // 20:15 IST
+    "2026-12-31T14:35:00Z", // not a quarter-hour tick but still not a slot
     "2026-12-31T00:30:00Z", // 06:00 IST
   ]) {
     assert.equal(resolveScheduledDispatch(POLLING_CRON, Date.parse(iso)), null, iso);
@@ -347,4 +384,7 @@ test("health endpoint reports ingest and report scheduler configuration", async 
   assert.deepEqual(body.ingest, { url_configured: true, token_configured: true });
   assert.equal(body.schedules_ist.ingest_daily, "19:30 Mon-Fri");
   assert.equal(body.schedules_ist.ingest_flows, "19:45 Mon-Fri");
+  assert.equal(body.schedules_ist.ingest_desk, "20:15 Mon-Fri");
+  assert.equal(body.schedules_ist.ingest_weekly, "10:00 Sat");
+  assert.equal(body.schedules_ist.ingest_prune, "09:00 first Sun");
 });

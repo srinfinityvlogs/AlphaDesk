@@ -1,16 +1,21 @@
 /**
  * Cloudflare Worker: AlphaDesk scheduler.
  *
- * Fires on one weekday polling cron trigger and acts only at five IST slots:
- *   08:30 / 16:15 / 20:00 IST — calls GitHub's workflow_dispatch API for
- *     .github/workflows/reports.yml with an explicit edition and IST date.
- *   19:30 / 19:45 IST — POSTs to the instabox ingest trigger so the box wakes
- *     from idle auto-pause and runs NSE EOD ingestion (daily, then flows).
+ * Fires on one daily polling cron trigger and acts only at these IST slots:
+ *   Mon-Fri 08:30 / 16:15 / 20:00 IST — calls GitHub's workflow_dispatch API
+ *     for .github/workflows/reports.yml with an explicit edition and IST date.
+ *   Mon-Fri 19:30 / 19:45 / 20:15 IST — POSTs to the instabox ingest trigger so
+ *     the box wakes from idle auto-pause and runs NSE EOD ingestion (daily,
+ *     flows, then desk: deals, alerts, con-call announcements).
+ *   Sat 10:00 IST — weekly maintenance on instabox (backup, index valuations,
+ *     20Y archive refresh + studies).
+ *   First Sunday 09:00 IST — monthly prune-db --vacuum on instabox.
  *
- * Report generation and Telegram push stay in GitHub Actions; ingestion runs
- * on the residential-network instabox box because NSE blocks cloud IPs. Only
- * the clock lives here, avoiding GitHub Actions `schedule` delays (observed
- * 6-10+ hours late in 2026) and the box's idle auto-pause.
+ * Report generation and Telegram push stay in GitHub Actions; ingestion/ops
+ * run on the residential-network instabox box because NSE blocks cloud IPs and
+ * the archive/backups are not in Git. Only the clock lives here, avoiding
+ * GitHub Actions `schedule` delays (observed 6-10+ hours late in 2026) and the
+ * box's idle auto-pause.
  */
 
 import { resolveScheduledDispatch } from "./schedule.js";
@@ -152,7 +157,7 @@ export async function dispatchReport(env, payload, options = {}) {
  * request cannot start a second overlapping run.
  *
  * @param {Record<string, string | undefined>} env
- * @param {{task: "daily" | "flows", reportDate: string}} payload
+ * @param {{task: "daily" | "flows" | "desk" | "weekly" | "prune", reportDate: string}} payload
  * @param {{fetchImpl?: typeof fetch, sleepImpl?: (ms: number) => Promise<void>}} [options]
  */
 export async function triggerIngest(env, payload, options = {}) {
@@ -239,6 +244,9 @@ function healthResponse(env) {
         final: "20:00 Mon-Fri",
         ingest_daily: "19:30 Mon-Fri",
         ingest_flows: "19:45 Mon-Fri",
+        ingest_desk: "20:15 Mon-Fri",
+        ingest_weekly: "10:00 Sat",
+        ingest_prune: "09:00 first Sun",
       },
     }),
     {
